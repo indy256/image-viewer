@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -104,7 +105,7 @@ public:
                 [this] { refreshTimer_.start(); });
         connect(&refreshTimer_, &QTimer::timeout, this, [this] { refreshDirectory(); });
         if (arguments.size() != 2) {
-            message_ = tr("Usage: iv <file.png|file.jpg|file.jp2|file.webp|file.heic|file.heif|file.avif>\n\nLeft / Right: previous / next image\nUp / Down: increase / decrease temporary gamma\nF / Enter: toggle full screen\ns: toggle temporary mild sharpening\nS (Shift+S): toggle temporary strong sharpening\n%1: copy image\nEsc: exit")
+            message_ = tr("Usage: iv <file.png|file.jpg|file.jp2|file.webp|file.heic|file.heif|file.avif>\n\nLeft / Right: previous / next image\nCtrl + mouse wheel: zoom at the pointer\nRight-button drag: move the image\nUp / Down: increase / decrease temporary gamma\nF / Enter: toggle full screen\ns: toggle temporary mild sharpening\nS (Shift+S): toggle temporary strong sharpening\n%1: copy image\nEsc: exit")
                            .arg(QKeySequence(QKeySequence::Copy).toString(QKeySequence::NativeText));
             return;
         }
@@ -156,7 +157,8 @@ public:
 
     void toggleFullScreen()
     {
-        dragPending_ = false;
+        windowDragStart_.reset();
+        imageDrag_.reset();
         if (isFullScreen()) {
             showNormal();
 #ifdef Q_OS_WIN
@@ -194,12 +196,14 @@ public:
         workers_.waitForDone();
     }
 
-protected:
-    void contextMenuEvent(QContextMenuEvent *event) override
+private:
+    void showContextMenu(const QPoint &globalPosition)
     {
-        dragPending_ = false;
+        windowDragStart_.reset();
+        imageDrag_.reset();
         closeButton_.hide();
         QMenu menu(this);
+        const bool hasImage = !image_.isNull();
         auto *fullscreen = menu.addAction(tr("Fullscreen\tF / Enter"), this,
                                          &ImageViewer::toggleFullScreen);
         fullscreen->setCheckable(true);
@@ -211,12 +215,14 @@ protected:
             ->setEnabled(index_ >= 0 && index_ + 1 < files_.size());
         menu.addAction(tr("Copy image\t%1").arg(
                            QKeySequence(QKeySequence::Copy).toString(QKeySequence::NativeText)),
-                       this, &ImageViewer::copyImage)->setEnabled(!image_.isNull());
+                       this, &ImageViewer::copyImage)->setEnabled(hasImage);
         menu.addSeparator();
-        menu.addAction(tr("Reset zoom"), this, [this] { setZoom(1.0); })
-            ->setEnabled(!image_.isNull() && zoom_ != 1.0);
+        menu.addAction(tr("Reset zoom"), this, [this] {
+            view_ = {};
+            updateImageView();
+        })->setEnabled(hasImage && (view_.zoom != 1.0 || !view_.offset.isNull()));
         auto *sharpening = menu.addMenu(tr("Sharpening"));
-        sharpening->setEnabled(!image_.isNull());
+        sharpening->setEnabled(hasImage);
         auto addSharpening = [this, sharpening](const QString &label, Sharpening value) {
             auto *action = sharpening->addAction(label, this, [this, value] {
                 setSharpening(value);
@@ -228,7 +234,7 @@ protected:
         addSharpening(tr("Mild\ts"), Sharpening::Mild);
         addSharpening(tr("Strong\tShift+S"), Sharpening::Strong);
         auto *gamma = menu.addMenu(tr("Gamma (%1)").arg(gammaTenths_ / 10.0, 0, 'f', 1));
-        gamma->setEnabled(!image_.isNull());
+        gamma->setEnabled(hasImage);
         gamma->addAction(tr("Increase\tUp"), this, [this] { setGamma(gammaTenths_ + 1); })
             ->setEnabled(gammaTenths_ < 40);
         gamma->addAction(tr("Decrease\tDown"), this, [this] { setGamma(gammaTenths_ - 1); })
@@ -243,9 +249,18 @@ protected:
                 QCoreApplication::quit();
         });
         menu.addAction(tr("Exit\tEsc"), this, &QWidget::close);
-        menu.exec(event->reason() == QContextMenuEvent::Keyboard
-                      ? mapToGlobal(rect().center()) : event->globalPos());
+        menu.exec(globalPosition);
+    }
+
+protected:
+    void contextMenuEvent(QContextMenuEvent *event) override
+    {
+        // The right-button release decides whether to open a menu on every platform.
         event->accept();
+        if (event->reason() != QContextMenuEvent::Mouse) {
+            showContextMenu(event->reason() == QContextMenuEvent::Keyboard
+                                ? mapToGlobal(rect().center()) : event->globalPos());
+        }
     }
 
     void resizeEvent(QResizeEvent *event) override
@@ -284,23 +299,32 @@ protected:
 
     void mousePressEvent(QMouseEvent *event) override
     {
-        if (event->button() == Qt::LeftButton) {
-            dragPending_ = !isFullScreen();
-            dragStart_ = event->position().toPoint();
-            event->accept();
+        if (event->button() == Qt::RightButton) {
+            windowDragStart_.reset();
+            imageDrag_ = ImageDrag{event->position()};
+        } else if (event->button() == Qt::LeftButton) {
+            windowDragStart_ = isFullScreen() ? std::nullopt
+                                              : std::optional{event->position().toPoint()};
+        } else {
+            QWidget::mousePressEvent(event);
             return;
         }
-        QWidget::mousePressEvent(event);
+        event->accept();
     }
 
     void mouseMoveEvent(QMouseEvent *event) override
     {
         closeButton_.setVisible(isFullScreen() && event->buttons() == Qt::NoButton
                                 && closeButton_.geometry().contains(event->position().toPoint()));
-        if (dragPending_ && event->buttons().testFlag(Qt::LeftButton)
-            && (event->position().toPoint() - dragStart_).manhattanLength()
+        if (imageDrag_ && event->buttons().testFlag(Qt::RightButton)) {
+            dragImageTo(event->position());
+            event->accept();
+            return;
+        }
+        if (windowDragStart_ && event->buttons().testFlag(Qt::LeftButton)
+            && (event->position().toPoint() - *windowDragStart_).manhattanLength()
                    >= QApplication::startDragDistance()) {
-            dragPending_ = false;
+            windowDragStart_.reset();
             if (!isFullScreen() && windowHandle() && windowHandle()->startSystemMove()) {
                 event->accept();
                 return;
@@ -311,8 +335,19 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
+        if (event->button() == Qt::RightButton) {
+            event->accept();
+            if (imageDrag_) {
+                dragImageTo(event->position());
+                const bool clicked = !imageDrag_->started;
+                imageDrag_.reset();
+                if (clicked)
+                    showContextMenu(event->globalPosition().toPoint());
+            }
+            return;
+        }
         if (event->button() == Qt::LeftButton)
-            dragPending_ = false;
+            windowDragStart_.reset();
         QWidget::mouseReleaseEvent(event);
     }
 
@@ -372,15 +407,14 @@ protected:
 
     void wheelEvent(QWheelEvent *event) override
     {
+        const int delta = event->angleDelta().y();
         if (event->modifiers().testFlag(Qt::ControlModifier)) {
             wheelRemainder_ = 0;
-            const int delta = event->angleDelta().y();
             if (delta != 0)
-                setZoom(zoom_ * std::pow(1.2, delta / 120.0));
+                zoomAt(std::pow(1.2, delta / 120.0), event->position());
             event->accept();
             return;
         }
-        const int delta = event->angleDelta().y();
         if (delta == 0) {
             event->ignore();
             return;
@@ -400,57 +434,92 @@ protected:
     {
         QPainter painter(this);
         painter.fillRect(rect(), QColor(28, 28, 28));
-        if (!image_.isNull()) {
-            const QSizeF fitted = QSizeF(image_.size()).scaled(QSizeF(size()), Qt::KeepAspectRatio) * zoom_;
-            const QRectF target(QPointF((width() - fitted.width()) / 2,
-                                       (height() - fitted.height()) / 2), fitted);
-            painter.setRenderHint(QPainter::SmoothPixmapTransform);
-            if (sharpening_ != Sharpening::Off || gammaTenths_ != 10) {
-                // Process only visible pixels, so zoom cannot allocate oversized buffers.
-                const QRectF visible = target.intersected(QRectF(rect()));
-                const QSize pixels = (visible.size() * devicePixelRatioF()).toSize().expandedTo(QSize(1, 1));
-                if (adjustedImage_.size() != pixels) {
-                    adjustedImage_ = QImage(pixels, QImage::Format_ARGB32);
-                    adjustedImage_.fill(Qt::transparent);
-                    {
-                        QPainter adjustedPainter(&adjustedImage_);
-                        adjustedPainter.setRenderHint(QPainter::SmoothPixmapTransform);
-                        adjustedPainter.scale(pixels.width() / visible.width(),
-                                              pixels.height() / visible.height());
-                        adjustedPainter.translate(-visible.topLeft());
-                        adjustedPainter.drawImage(target, image_);
-                    }
-                    if (sharpening_ != Sharpening::Off)
-                        adjustedImage_ = sharpen(adjustedImage_, sharpening_);
-                    if (gammaTenths_ != 10)
-                        adjustGamma(adjustedImage_, gammaTenths_);
-                }
-                if (adjustedImage_.isNull())
-                    painter.drawImage(target, image_);
-                else
-                    painter.drawImage(visible, adjustedImage_);
-            } else {
-                painter.drawImage(target, image_);
-            }
-        } else {
+        if (image_.isNull()) {
             painter.setPen(Qt::white);
             painter.drawText(rect().adjusted(24, 24, -24, -24),
                              Qt::AlignCenter | Qt::TextWordWrap, message_);
+            return;
         }
+
+        const QSizeF fitted = QSizeF(image_.size()).scaled(QSizeF(size()), Qt::KeepAspectRatio);
+        QRectF target(QPointF(), fitted * view_.zoom);
+        target.moveCenter(imageCenter());
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        if (sharpening_ != Sharpening::Off || gammaTenths_ != 10) {
+            // Process only visible pixels, so zoom cannot allocate oversized buffers.
+            const QRectF visible = target.intersected(QRectF(rect()));
+            if (visible.isEmpty())
+                return;
+            const QSize pixels = (visible.size() * devicePixelRatioF()).toSize().expandedTo(QSize(1, 1));
+            if (adjustedImage_.size() != pixels) {
+                adjustedImage_ = QImage(pixels, QImage::Format_ARGB32);
+                adjustedImage_.fill(Qt::transparent);
+                {
+                    QPainter adjustedPainter(&adjustedImage_);
+                    adjustedPainter.setRenderHint(QPainter::SmoothPixmapTransform);
+                    adjustedPainter.scale(pixels.width() / visible.width(),
+                                          pixels.height() / visible.height());
+                    adjustedPainter.translate(-visible.topLeft());
+                    adjustedPainter.drawImage(target, image_);
+                }
+                if (sharpening_ != Sharpening::Off)
+                    adjustedImage_ = sharpen(adjustedImage_, sharpening_);
+                if (gammaTenths_ != 10)
+                    adjustGamma(adjustedImage_, gammaTenths_);
+            }
+            if (!adjustedImage_.isNull()) {
+                painter.drawImage(visible, adjustedImage_);
+                return;
+            }
+        }
+        painter.drawImage(target, image_);
     }
 
 private:
     using FileStamp = QPair<qint64, QDateTime>;
     enum class Sharpening { Off, Mild, Strong };
 
-    void setZoom(double value)
+    struct ImageDrag {
+        QPointF position;
+        bool started = false;
+    };
+
+    struct ImageView {
+        double zoom = 1.0;
+        QPointF offset;
+    };
+
+    void dragImageTo(const QPointF &position)
+    {
+        const QPointF delta = position - imageDrag_->position;
+        if (!imageDrag_->started && delta.manhattanLength() < QApplication::startDragDistance())
+            return;
+        imageDrag_ = ImageDrag{position, true};
+        if (!image_.isNull() && !delta.isNull()) {
+            view_.offset += delta;
+            updateImageView();
+        }
+    }
+
+    QPointF imageCenter() const
+    {
+        return QRectF(rect()).center() + view_.offset;
+    }
+
+    void zoomAt(double factor, const QPointF &anchor)
     {
         if (image_.isNull())
             return;
-        value = std::clamp(value, 0.1, 8.0);
-        if (qFuzzyCompare(value, zoom_))
+        const double zoom = std::clamp(view_.zoom * factor, 0.1, 8.0);
+        if (qFuzzyCompare(zoom, view_.zoom))
             return;
-        zoom_ = value;
+        view_.offset += (imageCenter() - anchor) * (zoom / view_.zoom - 1.0);
+        view_.zoom = zoom;
+        updateImageView();
+    }
+
+    void updateImageView()
+    {
         adjustedImage_ = QImage();
         update();
     }
@@ -496,8 +565,7 @@ private:
         if (image_.isNull() || sharpening_ == value)
             return;
         sharpening_ = value;
-        adjustedImage_ = QImage();
-        update();
+        updateImageView();
     }
 
     void setGamma(int value)
@@ -506,8 +574,7 @@ private:
         if (image_.isNull() || gammaTenths_ == value)
             return;
         gammaTenths_ = value;
-        adjustedImage_ = QImage();
-        update();
+        updateImageView();
     }
 
     static void adjustGamma(QImage &image, int gammaTenths)
@@ -770,7 +837,8 @@ private:
         const auto it = cache_.constFind(path);
         const QImage nextImage = it == cache_.cend() ? QImage() : it->image;
         if (image_.cacheKey() != nextImage.cacheKey()) {
-            zoom_ = 1.0;
+            view_ = {};
+            imageDrag_.reset();
             sharpening_ = Sharpening::Off;
             gammaTenths_ = 10;
             adjustedImage_ = QImage();
@@ -841,10 +909,10 @@ private:
     FullscreenCloseButton closeButton_{this};
     QLabel copyNotice_{this};
     QTimer copyNoticeTimer_;
-    bool dragPending_ = false;
+    std::optional<QPoint> windowDragStart_;
+    std::optional<ImageDrag> imageDrag_;
     qint64 wheelRemainder_ = 0;
-    double zoom_ = 1.0;
-    QPoint dragStart_;
+    ImageView view_;
     Qt::WindowStates windowedState_ = Qt::WindowNoState;
     QRect windowedGeometry_;
     bool fitPending_ = true;

@@ -33,11 +33,12 @@ iv <path-to-image>
 - Show one image at a time in a single client area.
 - Apply EXIF orientation during decoding.
 - Center the image and scale it to fit the client area while preserving its
-  aspect ratio by default. Ctrl+wheel scales the centered image from 10% to 800%
-  of its fitted size, clipping to the client area when enlarged. Each wheel notch
-  multiplies or divides the zoom by 1.2; partial notches adjust it proportionally.
-  Zoom resets when another image loads. The context menu's **Reset zoom** command
-  restores the fitted size. Zoom also works with sharpening and gamma.
+  aspect ratio by default. Ctrl+wheel scales the image from 10% to 800% of its
+  fitted size, keeping the image point under the pointer fixed. Each wheel notch
+  multiplies or divides the zoom by 1.2, with proportional changes for partial notches.
+  Right-button drag moves the image within the client area. The client area clips the
+  image as needed. Loading another image or choosing **Reset zoom** restores the
+  centered, fitted view. Zoom and dragging work with sharpening and gamma.
 - Use smooth scaling and a dark gray background (`#1c1c1c`) in unused areas.
 - Refit the displayed image when the window size changes.
 - Show loading, usage, waiting, and decoding-error messages as centered white
@@ -51,7 +52,8 @@ iv <path-to-image>
 | Right arrow | Select the following image in the sorted list. |
 | Ctrl+C / Command+C on macOS | Copy the full-resolution decoded image to the clipboard, including decoded orientation and transparency, without temporary sharpening or gamma. Do nothing when no image is loaded. Holding the shortcut does not repeatedly copy. |
 | Mouse wheel up / down | Select the preceding / following image, one file per wheel notch. |
-| Ctrl + mouse wheel up / down | Zoom the current image in / out without switching files. Do nothing when no image is loaded. |
+| Ctrl + mouse wheel up / down | Zoom the current image in / out around the pointer without switching files. Do nothing when no image is loaded. |
+| Right-button press and drag | Move the image within the client area in either window mode. Do nothing when no image is loaded. |
 | F / Enter (including numeric keypad Enter) | Toggle fullscreen and windowed mode. Holding the key does not repeatedly toggle. |
 | s / S (Shift+S) | Toggle temporary mild / strong display sharpening for the current image. Strong mode doubles the mild detail boost. Pressing the same key again turns sharpening off; the other key switches strength. Holding either key does not repeatedly toggle. Resets when another image loads; never modifies image files or persists between runs. |
 | Up / Down arrow | Increase / decrease temporary gamma in 0.1 steps, bounded to 0.1–4.0 (default 1.0). Uses output = input^(1/gamma): Up lightens midtones, Down darkens them, preserving black, white, and transparency. Holding a key repeats the adjustment. Works with sharpening and resets when another image loads; never modifies image files or persists between runs. |
@@ -63,7 +65,7 @@ iv <path-to-image>
 
 Navigation stops at the first and last files without wrapping. Touchpad or touch
 gestures work when the operating system delivers the corresponding mouse events.
-Dragging begins after the platform drag-distance threshold is reached.
+Window and image dragging begin after the platform drag-distance threshold is reached.
 
 Copying an image with the shortcut or context menu shows an "Image copied" notice
 near the bottom center for two seconds. Copying again restarts the timer. The

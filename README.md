@@ -14,9 +14,10 @@ iv photo.jpg
 Browse PNG, JPEG, JP2, WebP, HEIC, and AVIF images in the same folder alphabetically with the Left and Right arrow keys
 or the mouse wheel (up for previous, down for next).
 Photos automatically fit the window, and newly added files appear without restarting.
-Hold Ctrl and scroll up / down to zoom in / out around the image center (10%–800%
-of the fitted size). Zoom resets when another image loads; choose **Reset zoom**
-from the right-click menu to fit the current image again.
+Hold Ctrl and scroll up / down to zoom in / out while keeping the image point under
+the pointer fixed (10%–800% of the fitted size). Drag with the right mouse button
+to move the image within the viewer. Loading another image or choosing
+**Reset zoom** from the right-click menu restores the centered, fitted view.
 Press Ctrl+C (Command+C on macOS) to copy the full-resolution image to the clipboard.
 A brief "Image copied" message confirms copying from either the shortcut or menu.
 The copied image includes its decoded orientation and excludes temporary display effects.
@@ -26,8 +27,8 @@ Use Up / Down to increase / decrease gamma for
 the current image in 0.1 steps (default 1.0, range 0.1–4.0). Up lightens midtones;
 Down darkens them, preserving black and white. Hold an arrow key to keep adjusting. Both effects
 reset when another image loads and are never saved to the image file or remembered between runs.
-Press F, Enter, or double-click to switch between fullscreen and windowed mode, drag the
-image to move the window, and press Esc to exit.
+Press F, Enter, or double-click to switch between fullscreen and windowed mode, drag
+with the left mouse button to move the window, and press Esc to exit.
 In fullscreen, move the pointer to the top-right corner to reveal a close button;
 click the cross to exit. It hides when the pointer leaves.
 Right-click to open a menu with fullscreen, previous/next image, copy image,
