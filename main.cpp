@@ -1,15 +1,16 @@
 // Copyright (C) 2026 indy256
 // SPDX-License-Identifier: GPL-3.0-only
 
-#include "jpegloader.h"
 #include "fileassociations.h"
+#include "imageio.h"
+#include "savedialog.h"
 #include "updater.h"
 
 #include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
-#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileOpenEvent>
@@ -84,17 +85,23 @@ public:
         resize(1000, 700);
         setMinimumSize(1, 1);
         setMouseTracking(true);
+        copyAction_->setShortcuts(QKeySequence::Copy);
+        saveAction_->setShortcuts(QKeySequence::SaveAs);
+        for (auto *action : {copyAction_, saveAction_}) {
+            action->setAutoRepeat(false);
+            action->setShortcutVisibleInContextMenu(true);
+        }
+        updateImageActions();
         connect(&closeButton_, &QAbstractButton::clicked, this, &QWidget::close);
-        copyNotice_.setText(tr("Image copied"));
-        copyNotice_.setAlignment(Qt::AlignCenter);
-        copyNotice_.setAttribute(Qt::WA_TransparentForMouseEvents);
-        copyNotice_.setStyleSheet(QStringLiteral(
+        notice_.setAlignment(Qt::AlignCenter);
+        notice_.setAttribute(Qt::WA_TransparentForMouseEvents);
+        notice_.setStyleSheet(QStringLiteral(
             "QLabel { color: white; background-color: rgba(40, 40, 40, 230);"
             " border-radius: 6px; padding: 10px 18px; }"));
-        copyNotice_.hide();
-        copyNoticeTimer_.setSingleShot(true);
-        copyNoticeTimer_.setInterval(2000);
-        connect(&copyNoticeTimer_, &QTimer::timeout, &copyNotice_, &QWidget::hide);
+        notice_.hide();
+        noticeTimer_.setSingleShot(true);
+        noticeTimer_.setInterval(2000);
+        connect(&noticeTimer_, &QTimer::timeout, &notice_, &QWidget::hide);
         setWindowTitle(tr("Image Viewer %1").arg(QCoreApplication::applicationVersion()));
         qApp->installEventFilter(this);
         refreshTimer_.setSingleShot(true);
@@ -105,8 +112,9 @@ public:
                 [this] { refreshTimer_.start(); });
         connect(&refreshTimer_, &QTimer::timeout, this, [this] { refreshDirectory(); });
         if (arguments.size() != 2) {
-            message_ = tr("Usage: iv <file.png|file.jpg|file.jp2|file.webp|file.heic|file.heif|file.avif>\n\nLeft / Right: previous / next image\nCtrl + mouse wheel: zoom at the pointer\nRight-button drag: move the image\nUp / Down: increase / decrease temporary gamma\nF / Enter: toggle full screen\ns: toggle temporary mild sharpening\nS (Shift+S): toggle temporary strong sharpening\n%1: copy image\nEsc: exit")
-                           .arg(QKeySequence(QKeySequence::Copy).toString(QKeySequence::NativeText));
+            message_ = tr("Usage: iv <file.png|file.jpg|file.jp2|file.webp|file.heic|file.heif|file.avif>\n\nLeft / Right: previous / next image\nCtrl + mouse wheel: zoom at the pointer\nRight-button drag: move the image\nUp / Down: increase / decrease temporary gamma\nF / Enter: toggle full screen\ns: toggle temporary mild sharpening\nS (Shift+S): toggle temporary strong sharpening\n%1: copy image\n%2: save as JPEG or PNG\nEsc: exit")
+                           .arg(copyAction_->shortcut().toString(QKeySequence::NativeText),
+                                saveAction_->shortcut().toString(QKeySequence::NativeText));
             return;
         }
 
@@ -117,7 +125,7 @@ public:
     {
         const QFileInfo initial(path);
         if (!initial.isFile() || imageFormat(initial).isEmpty()) {
-            image_ = QImage();
+            setImage({});
             message_ = tr("Not a supported image file (PNG, JPEG, JP2, WebP, HEIC/HEIF or AVIF): %1").arg(path);
             update();
             return;
@@ -129,7 +137,7 @@ public:
             if (!watchedPaths.isEmpty())
                 watcher_.removePaths(watchedPaths);
             cache_.clear();
-            image_ = QImage();
+            setImage({});
             files_.clear();
             stamps_.clear();
             index_ = -1;
@@ -192,7 +200,7 @@ public:
 
     ~ImageViewer() override
     {
-        // Workers may post results to this widget until their decoding finishes.
+        // Both decoders and the save worker may post results to this widget.
         workers_.waitForDone();
     }
 
@@ -213,9 +221,8 @@ private:
             ->setEnabled(index_ > 0);
         menu.addAction(tr("Next image\tRight"), this, [this] { navigate(1); })
             ->setEnabled(index_ >= 0 && index_ + 1 < files_.size());
-        menu.addAction(tr("Copy image\t%1").arg(
-                           QKeySequence(QKeySequence::Copy).toString(QKeySequence::NativeText)),
-                       this, &ImageViewer::copyImage)->setEnabled(hasImage);
+        menu.addAction(copyAction_);
+        menu.addAction(saveAction_);
         menu.addSeparator();
         menu.addAction(tr("Reset zoom"), this, [this] {
             view_ = {};
@@ -268,7 +275,7 @@ protected:
         adjustedImage_ = QImage();
         closeButton_.move(width() - closeButton_.width(), 0);
         closeButton_.hide();
-        positionCopyNotice();
+        positionNotice();
         QWidget::resizeEvent(event);
     }
 
@@ -363,18 +370,13 @@ protected:
 
     void keyPressEvent(QKeyEvent *event) override
     {
-        if (event->matches(QKeySequence::Copy)) {
-            if (!event->isAutoRepeat())
-                copyImage();
-            event->accept();
-            return;
-        }
         if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
             setGamma(gammaTenths_ + (event->key() == Qt::Key_Up ? 1 : -1));
             event->accept();
             return;
         }
-        if (event->key() == Qt::Key_S) {
+        if (event->key() == Qt::Key_S
+            && (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)) {
             if (!event->isAutoRepeat() && !image_.isNull()) {
                 const bool uppercase = event->text().isEmpty()
                     ? event->modifiers().testFlag(Qt::ShiftModifier)
@@ -476,7 +478,6 @@ protected:
     }
 
 private:
-    using FileStamp = QPair<qint64, QDateTime>;
     enum class Sharpening { Off, Mild, Strong };
 
     struct ImageDrag {
@@ -524,15 +525,41 @@ private:
         update();
     }
 
+    void updateImageActions()
+    {
+        copyAction_->setEnabled(!image_.isNull());
+        saveAction_->setEnabled(!image_.isNull() && !saving_);
+    }
+
     void copyImage()
     {
-        if (image_.isNull())
-            return;
         QApplication::clipboard()->setImage(image_);
-        positionCopyNotice();
-        copyNotice_.show();
-        copyNotice_.raise();
-        copyNoticeTimer_.start();
+        showNotice(tr("Image copied"));
+    }
+
+    void saveAs()
+    {
+        // Folder changes and file-open events can arrive during a modal dialog.
+        const QString path = files_.at(index_);
+        const SaveSource source{image_, path, stamps_.value(path)};
+        const auto options = chooseSaveOptions(this, source);
+        if (!options)
+            return;
+        saving_ = true;
+        updateImageActions();
+        workers_.start([this, source, options = *options] {
+            const QString error = saveImage(source, options);
+            QMetaObject::invokeMethod(this, [this, error, destination = options.path] {
+                saving_ = false;
+                updateImageActions();
+                if (!error.isEmpty()) {
+                    QMessageBox::warning(this, tr("Save As"), tr("Could not save %1\n%2")
+                                         .arg(QDir::toNativeSeparators(destination), error));
+                    return;
+                }
+                showNotice(tr("Image saved"));
+            }, Qt::QueuedConnection);
+        }, 1);
     }
 
     void registerFileTypes()
@@ -553,11 +580,20 @@ private:
         QMessageBox::information(this, tr("Register file types"), message);
     }
 
-    void positionCopyNotice()
+    void showNotice(const QString &text)
     {
-        copyNotice_.adjustSize();
-        copyNotice_.move(std::max(0, (width() - copyNotice_.width()) / 2),
-                         std::max(0, height() - copyNotice_.height() - 24));
+        notice_.setText(text);
+        positionNotice();
+        notice_.show();
+        notice_.raise();
+        noticeTimer_.start();
+    }
+
+    void positionNotice()
+    {
+        notice_.adjustSize();
+        notice_.move(std::max(0, (width() - notice_.width()) / 2),
+                     std::max(0, height() - notice_.height() - 24));
     }
 
     void setSharpening(Sharpening value)
@@ -651,7 +687,7 @@ private:
             if (!imageFormat(entry).isEmpty()) {
                 const QString path = entry.absoluteFilePath();
                 files.append(path);
-                stamps.insert(path, {entry.size(), entry.lastModified()});
+                stamps.insert(path, fileStamp(entry));
             }
         }
         std::sort(files.begin(), files.end(), [](const QString &a, const QString &b) {
@@ -703,7 +739,7 @@ private:
 #endif
         if (files_.isEmpty()) {
             index_ = -1;
-            image_ = QImage();
+            setImage({});
             message_ = tr("No PNG, JPEG, JP2, WebP, HEIC/HEIF or AVIF files in this folder. Waiting for images...");
             setWindowTitle(tr("Image Viewer %1").arg(QCoreApplication::applicationVersion()));
             update();
@@ -796,17 +832,6 @@ private:
         fitPending_ = false;
     }
 
-    static QByteArray imageFormat(const QFileInfo &file)
-    {
-        const QByteArray suffix = file.suffix().toLower().toLatin1();
-        if (suffix == "jpg")
-            return "jpeg";
-        if (suffix == "png" || suffix == "jpeg" || suffix == "jp2" || suffix == "webp"
-            || suffix == "heic" || suffix == "heif" || suffix == "avif")
-            return suffix;
-        return {};
-    }
-
     void loadImage()
     {
         for (auto it = cache_.begin(); it != cache_.end();) {
@@ -830,20 +855,25 @@ private:
             && index >= index_ - preloadRadius_ && index <= index_ + preloadRadius_;
     }
 
+    void setImage(const QImage &image)
+    {
+        if (image_.cacheKey() == image.cacheKey())
+            return;
+        image_ = image;
+        view_ = {};
+        imageDrag_.reset();
+        sharpening_ = Sharpening::Off;
+        gammaTenths_ = 10;
+        adjustedImage_ = {};
+        updateImageActions();
+    }
+
     void showCachedImage()
     {
         const QString &path = files_.at(index_);
         const QFileInfo file(path);
         const auto it = cache_.constFind(path);
-        const QImage nextImage = it == cache_.cend() ? QImage() : it->image;
-        if (image_.cacheKey() != nextImage.cacheKey()) {
-            view_ = {};
-            imageDrag_.reset();
-            sharpening_ = Sharpening::Off;
-            gammaTenths_ = 10;
-            adjustedImage_ = QImage();
-        }
-        image_ = nextImage;
+        setImage(it == cache_.cend() ? QImage() : it->image);
         if (it == cache_.cend())
             message_ = tr("Loading %1...").arg(file.fileName());
         else if (image_.isNull())
@@ -907,8 +937,11 @@ private:
     static constexpr qsizetype maxPendingDecodes_ = 7;
 
     FullscreenCloseButton closeButton_{this};
-    QLabel copyNotice_{this};
-    QTimer copyNoticeTimer_;
+    QAction *copyAction_ = addAction(tr("Copy image"), this, &ImageViewer::copyImage);
+    QAction *saveAction_ = addAction(tr("Save As..."), this, &ImageViewer::saveAs);
+    QLabel notice_{this};
+    QTimer noticeTimer_;
+    bool saving_ = false;
     std::optional<QPoint> windowDragStart_;
     std::optional<ImageDrag> imageDrag_;
     qint64 wheelRemainder_ = 0;

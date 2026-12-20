@@ -21,6 +21,20 @@ to move the image within the viewer. Loading another image or choosing
 Press Ctrl+C (Command+C on macOS) to copy the full-resolution image to the clipboard.
 A brief "Image copied" message confirms copying from either the shortcut or menu.
 The copied image includes its decoded orientation and excludes temporary display effects.
+
+Use **Save As…** from the right-click menu or press **Ctrl+Shift+S**
+(**Command+Shift+S** on macOS) to save a full-resolution copy as JPEG or PNG.
+PNG preserves transparency. JPEG fills transparent areas with white.
+Zoom, panning, sharpening and gamma do not affect saved images.
+
+When saving a JPEG as another JPEG, **Optimize without quality loss** is
+selected by default. It preserves the original pixels and EXIF orientation,
+and copies the original file if optimization cannot reduce its size.
+Choose **Re-encode with Jpegli** to set a quality from 1 to 100 (default 90).
+Re-encoding is lossy, even at 100. Settings above 90 keep full color resolution
+for fine detail such as colored text. When converting another format to JPEG,
+the quality control is available directly.
+
 Press lowercase s for mild sharpening or uppercase S (Shift+S) for strong sharpening.
 Press the same key again to turn it off, or the other key to switch strength.
 Use Up / Down to increase / decrease gamma for
@@ -31,7 +45,7 @@ Press F, Enter, or double-click to switch between fullscreen and windowed mode, 
 with the left mouse button to move the window, and press Esc to exit.
 In fullscreen, move the pointer to the top-right corner to reveal a close button;
 click the cross to exit. It hides when the pointer leaves.
-Right-click to open a menu with fullscreen, previous/next image, copy image,
+Right-click to open a menu with fullscreen, previous/next image, copy image, Save As,
 sharpening, gamma adjustment/reset, file type registration, and exit commands.
 Choose **Register file types** to add this installation to Open With for all supported
 formats. On Windows it also registers Image Viewer in Default Apps for the current
@@ -60,8 +74,8 @@ Release builds show their tag (for example, `Image Viewer v1.0.10`). Builds with
 Git metadata show `dev`; set `-DIMAGE_VIEWER_VERSION=...` to override the version.
 
 Build with the local Qt 6.11.2 / MinGW installation. Initial configuration downloads
-pinned OpenJPEG, libwebp, Qt Image Formats, libheif, libde265, and libaom sources. Image decoders
-are linked into the viewer and need no extra runtime installation:
+pinned libjpeg-turbo, Jpegli, Highway, OpenJPEG, libwebp, Qt Image Formats, libheif,
+libde265, and libaom sources. The bundled codecs need no extra runtime installation.
 
 ```powershell
 $env:PATH = "C:/Qt/Tools/mingw1310_64/bin;C:/Qt/Tools/CMake_64/bin;C:/Qt/Tools/Ninja;$env:PATH"

@@ -93,6 +93,36 @@ set_target_properties(iv_turbojpeg PROPERTIES
 )
 add_dependencies(iv_turbojpeg turbojpeg_build)
 
+# Use the prefixed jpegli_* API and the bundled libjpeg headers. Building the
+# codec itself avoids the command-line tools, their color management libraries
+# and the libjpeg replacement that would collide with Qt's JPEG plugin.
+FetchContent_Declare(jpegli
+    URL https://github.com/google/jpegli/archive/c7d342c25d3587ac0110c915989ad94f414b6c8d.tar.gz
+    URL_HASH SHA256=ba9ffab3d55b75c853c385b01ec1b1537845263267ca3094f3ecc8e86c5d0c32
+    SOURCE_SUBDIR unused
+)
+FetchContent_Declare(highway
+    URL https://github.com/google/highway/archive/refs/tags/1.4.0.tar.gz
+    URL_HASH SHA256=e72241ac9524bb653ae52ced768b508045d4438726a303f10181a38f764a453c
+    SOURCE_SUBDIR unused
+)
+FetchContent_MakeAvailable(jpegli highway)
+function(add_bundled_jpegli)
+    set(CMAKE_AUTOMOC OFF)
+    set(CMAKE_AUTOUIC OFF)
+    set(HWY_FORCE_STATIC_LIBS ON CACHE BOOL "Build Highway statically" FORCE)
+    foreach(feature IN ITEMS CONTRIB EXAMPLES INSTALL TESTS)
+        set(HWY_ENABLE_${feature} OFF CACHE BOOL "Build Highway ${feature}" FORCE)
+    endforeach()
+    add_subdirectory(${highway_SOURCE_DIR} ${highway_BINARY_DIR} EXCLUDE_FROM_ALL)
+    include(${jpegli_SOURCE_DIR}/lib/jpegli_lists.cmake)
+    list(TRANSFORM JPEGLI_INTERNAL_JPEGLI_SOURCES PREPEND "${jpegli_SOURCE_DIR}/lib/")
+    add_library(iv_jpegli STATIC ${JPEGLI_INTERNAL_JPEGLI_SOURCES})
+    target_include_directories(iv_jpegli PUBLIC ${jpegli_SOURCE_DIR})
+    target_link_libraries(iv_jpegli PUBLIC iv_turbojpeg PRIVATE hwy)
+endfunction()
+add_bundled_jpegli()
+
 # Build the JP2 decoder into the executable, including with shared Qt installs.
 FetchContent_Declare(openjpeg
     URL https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz
@@ -248,11 +278,15 @@ qt_add_plugin(iv_heic STATIC CLASS_NAME HeicPlugin heicplugin.cpp)
 target_include_directories(iv_heic PRIVATE ${libheif_SOURCE_DIR}/libheif/api ${libheif_BINARY_DIR})
 target_link_libraries(iv_heic PRIVATE Qt6::Gui heif)
 
+add_library(iv_imageio STATIC imageio.h jpegloader.cpp imagesaver.cpp)
+target_include_directories(iv_imageio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(iv_imageio PUBLIC Qt6::Gui PRIVATE iv_jpegli)
+
 qt_add_executable(iv
     WIN32
     MACOSX_BUNDLE
     main.cpp
-    jpegloader.cpp
+    savedialog.cpp
     fileassociations.cpp
     updater.cpp
 )
@@ -277,7 +311,7 @@ elseif(APPLE)
     )
 endif()
 get_target_property(qt_library_type Qt6::Core TYPE)
-target_link_libraries(iv PRIVATE Qt6::Widgets iv_jp2 iv_webp iv_heic iv_turbojpeg)
+target_link_libraries(iv PRIVATE Qt6::Widgets iv_imageio iv_jp2 iv_webp iv_heic)
 if(WIN32)
     target_link_libraries(iv PRIVATE dwmapi shell32)
 elseif(APPLE)
@@ -290,16 +324,23 @@ if(qt_library_type STREQUAL "STATIC_LIBRARY")
     endif()
 endif()
 
-option(IMAGE_VIEWER_BUILD_TESTS "Build image decoder regression tests" OFF)
+option(IMAGE_VIEWER_BUILD_TESTS "Build image loading and saving regression tests" OFF)
 if(IMAGE_VIEWER_BUILD_TESTS)
     enable_testing()
-    qt_add_executable(jpegloader_test tests/jpegloader.cpp jpegloader.cpp)
-    target_include_directories(jpegloader_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(jpegloader_test PRIVATE Qt6::Gui iv_turbojpeg)
-    if(qt_library_type STREQUAL "STATIC_LIBRARY")
-        qt_import_plugins(jpegloader_test INCLUDE_BY_TYPE imageformats Qt6::QJpegPlugin)
-    endif()
+    foreach(test IN ITEMS jpegloader imagesaver)
+        qt_add_executable(${test}_test tests/${test}.cpp)
+        target_link_libraries(${test}_test PRIVATE iv_imageio)
+        if(qt_library_type STREQUAL "STATIC_LIBRARY")
+            qt_import_plugins(${test}_test INCLUDE_BY_TYPE imageformats Qt6::QJpegPlugin)
+        endif()
+    endforeach()
     add_test(NAME jpegloader COMMAND jpegloader_test)
+    target_link_libraries(imagesaver_test PRIVATE iv_turbojpeg iv_jp2 iv_webp iv_heic)
+    add_test(NAME imagesaver COMMAND imagesaver_test
+        ${qtimageformats_SOURCE_DIR}/tests/shared/images/jp2/logo.jp2
+        ${qtimageformats_SOURCE_DIR}/tests/auto/webp/images/kollada_lossless.webp
+        ${libheif_SOURCE_DIR}/tests/data/with-alpha-512x512.heic
+        ${libheif_SOURCE_DIR}/examples/example.avif)
 endif()
 
 option(IMAGE_VIEWER_LTO "Enable link-time optimization for release builds" ${WIN32})
@@ -362,6 +403,8 @@ endif()
 install(FILES README.md LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
 install(FILES "${turbojpeg_root}/src/LICENSE.md" "${turbojpeg_root}/src/README.ijg"
     DESTINATION licenses/libjpeg-turbo)
+install(FILES ${jpegli_SOURCE_DIR}/LICENSE ${jpegli_SOURCE_DIR}/PATENTS DESTINATION licenses/jpegli)
+install(FILES ${highway_SOURCE_DIR}/LICENSE DESTINATION licenses/highway)
 install(FILES ${openjpeg_SOURCE_DIR}/LICENSE
     DESTINATION licenses RENAME OpenJPEG.txt)
 

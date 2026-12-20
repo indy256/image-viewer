@@ -51,6 +51,7 @@ iv <path-to-image>
 | Left arrow | Select the preceding image in the sorted list. |
 | Right arrow | Select the following image in the sorted list. |
 | Ctrl+C / Command+C on macOS | Copy the full-resolution decoded image to the clipboard, including decoded orientation and transparency, without temporary sharpening or gamma. Do nothing when no image is loaded. Holding the shortcut does not repeatedly copy. |
+| Ctrl+Shift+S / Command+Shift+S on macOS | Open Save As for the current image. Ignore auto-repeat. |
 | Mouse wheel up / down | Select the preceding / following image, one file per wheel notch. |
 | Ctrl + mouse wheel up / down | Zoom the current image in / out around the pointer without switching files. Do nothing when no image is loaded. |
 | Right-button press and drag | Move the image within the client area in either window mode. Do nothing when no image is loaded. |
@@ -59,7 +60,7 @@ iv <path-to-image>
 | Up / Down arrow | Increase / decrease temporary gamma in 0.1 steps, bounded to 0.1–4.0 (default 1.0). Uses output = input^(1/gamma): Up lightens midtones, Down darkens them, preserving black, white, and transparency. Holding a key repeats the adjustment. Works with sharpening and resets when another image loads; never modifies image files or persists between runs. |
 | Left-button double-click in the client area | Toggle fullscreen and windowed mode. |
 | Esc | Close the viewer. |
-| Right-click | Open a context menu in either window mode with fullscreen, previous/next image, copy image, sharpening (Off/Mild/Strong), gamma (increase/decrease/reset), and exit. Show current fullscreen and sharpening selections and gamma value; disable unavailable commands. Esc dismisses the menu without closing the viewer. |
+| Right-click | Open a context menu in either window mode with fullscreen, previous/next image, copy image, Save As, sharpening (Off/Mild/Strong), gamma (increase/decrease/reset), and exit. Show current fullscreen and sharpening selections and gamma value. Disable unavailable commands. Esc dismisses the menu without closing the viewer. |
 | Pointer over the top-right corner in fullscreen | Reveal a 48 by 48 logical-pixel button with a cross. Click it to close the viewer. It hides when the pointer leaves or fullscreen ends. |
 | Left-button press and drag in windowed mode | Move the window through the platform's system-move operation. |
 
@@ -71,6 +72,34 @@ Copying an image with the shortcut or context menu shows an "Image copied" notic
 near the bottom center for two seconds. Copying again restarts the timer. The
 notice does not take focus or intercept mouse input, and appears in both window
 modes. No notice is shown when no image is loaded.
+
+## Saving images
+
+**Save As** starts in the source folder and suggests the original base name
+with `-copy` appended. Suggest JPEG for JPEG sources and PNG otherwise.
+Accept `.jpg`, `.jpeg` and `.png` case-insensitively. Use the selected filter
+for an omitted extension. Confirm any overwrite of the final path. Canceling
+either dialog leaves existing files untouched.
+
+- Save the image selected when the command was invoked, at its full decoded
+  resolution. Exclude pan, zoom, temporary gamma and sharpening.
+- PNG preserves transparency. New JPEGs use Jpegli with a user-selectable
+  quality of 1–100, initially 90. Use 4:2:0 chroma subsampling up to quality
+  90 and full 4:4:4 chroma above it. Composite transparency onto white. Apply
+  decoded orientation once and retain the RGB color profile when available.
+- For JPEG-to-JPEG saves, default to **Optimize without quality loss**. Use
+  libjpeg-turbo to generate sequential and progressive JPEGs from the original
+  coefficients, retaining the EXIF orientation and ICC profile. Keep the
+  smallest of the original and both optimized files, preferring the original
+  on ties. Copy the original bytes for files with appended data, MPF frames
+  or recoverable JPEG warnings. Report an error if the source file's recorded
+  size or modification time has changed. **Re-encode with Jpegli** enables
+  the quality controls.
+- Disable Save As when no image is loaded or a save is in progress. Encode in
+  a worker and commit the output atomically. Check the destination size and
+  modification time again before replacing it. Report errors in a dialog and
+  confirm success with a two-second "Image saved" notice. Keep the current
+  selection and let the folder watcher discover the new file.
 
 ## Window behavior
 
@@ -204,8 +233,11 @@ higher-precision JPEGs use Qt's reader. The configured image allocation limit al
 bounds the accelerated output raster and, separately, decoder working buffers.
 Recoverable JPEG warnings, such as extraneous bytes before a marker, do not
 prevent displaying the decoded image. Fatal decoder errors still fail loading.
+JPEG encoding links Jpegli and Highway statically. Use Jpegli's prefixed
+encoder API with the existing libjpeg-turbo headers. Qt supplies PNG encoding.
 Configure with `-DIMAGE_VIEWER_BUILD_TESTS=ON` and run `ctest --test-dir build
---output-on-failure` to check JPEG warning recovery and fatal-error handling.
+--output-on-failure` to check JPEG decoding, PNG and JPEG export, lossless
+optimization, orientation, transparency and save errors.
 Initial configuration downloads the checksum-verified OpenJPEG source archive;
 subsequent builds reuse it. A C compiler is required to build the codec.
 

@@ -1,6 +1,6 @@
 // Copyright (C) 2026 indy256
 // SPDX-License-Identifier: GPL-3.0-only
-#include "jpegloader.h"
+#include "imageio.h"
 
 #include <QBuffer>
 #include <QColorSpace>
