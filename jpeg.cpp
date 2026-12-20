@@ -3,6 +3,8 @@
 
 #include "imageio.h"
 
+#include <QBuffer>
+#include <QColorSpace>
 #include <QDataStream>
 #include <QFile>
 #include <QImageReader>
@@ -11,6 +13,7 @@
 #include <QtEndian>
 #include <turbojpeg.h>
 
+#include <climits>
 #include <cstring>
 #include <utility>
 
@@ -65,9 +68,14 @@ struct JpegHeader {
         return jpeg.sliced(tiff, size);
     }
 
-    bool read(QByteArrayView jpeg)
+    // Consume one complete stream, including padding before the next one.
+    qsizetype takeImage(QByteArrayView &remaining)
     {
-        return scan(jpeg, nullptr) && validExif;
+        const auto end = scan(remaining);
+        remaining = remaining.sliced(end);
+        while (!remaining.isEmpty() && remaining.front() == '\0')
+            remaining = remaining.sliced(1);
+        return end;
     }
 
     bool prepareForSave(QByteArray &jpeg)
@@ -82,9 +90,9 @@ struct JpegHeader {
         return true;
     }
 
-    // Display needs only the header. For export, compact the retained spans
-    // in place through the first EOI, skipping embedded markers by length.
-    qsizetype scan(QByteArrayView jpeg, char *data)
+    // Skip embedded thumbnails by marker length. Only export passes a
+    // writable buffer to compact the retained spans through the first EOI.
+    qsizetype scan(QByteArrayView jpeg, char *data = nullptr)
     {
         if (!jpeg.startsWith("\xff\xd8"))
             return 0;
@@ -95,7 +103,7 @@ struct JpegHeader {
             removed += end - begin;
             from = end;
         };
-        bool sawScan = false;
+        bool sawFrame = false, sawScan = false;
         qsizetype pos = 2;
         while ((pos = jpeg.indexOf(char(0xff), pos)) >= 0) {
             while (pos < jpeg.size() && uchar(jpeg[pos]) == 0xff)
@@ -118,9 +126,13 @@ struct JpegHeader {
                 return 0;
             const auto payload = jpeg.sliced(pos + 2, length - 2);
             pos += length;
+            // SOF markers describe the image itself. DHT, JPG and DAC in
+            // the same range are tables or extensions, not image frames.
+            if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc)
+                sawFrame = payload.size() >= 9;
             if (marker == 0xda) {
-                if (!data)
-                    return pos;
+                if (!sawFrame || payload.size() < 6)
+                    return 0;
                 sawScan = true;
                 continue;
             }
@@ -328,12 +340,36 @@ struct JpegVariants {
     }
 };
 
-} // namespace
-
-QImage orientJpeg(QImage image, QByteArrayView jpeg)
+// Skip only preceding images. The caller scans the selected one once,
+// either to decode it or to remove auxiliary data for a lossless save.
+QString readJpeg(const QString &path, int imageIndex, QByteArray &jpeg, const FileStamp *stamp = nullptr)
 {
-    JpegHeader header;
-    if (!header.read(jpeg) || header.orientation == 1)
+    if (imageIndex < 0)
+        return QStringLiteral("Invalid image index.");
+    const QString changed = QStringLiteral("The original JPEG changed. Reload it before saving.");
+    if (stamp && fileStamp(QFileInfo(path)) != *stamp)
+        return changed;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return file.errorString();
+    jpeg = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        return file.errorString();
+    if (stamp && (jpeg.size() != stamp->first || fileStamp(QFileInfo(path)) != *stamp))
+        return changed;
+
+    QByteArrayView remaining(jpeg);
+    for (int i = 0; i < imageIndex; ++i) {
+        if (!JpegHeader{}.takeImage(remaining))
+            return QStringLiteral("Cannot locate the selected JPEG image.");
+    }
+    jpeg.remove(0, jpeg.size() - remaining.size());
+    return {};
+}
+
+QImage orientJpeg(QImage image, const JpegHeader &header)
+{
+    if (!header.validExif || header.orientation == 1)
         return image;
     const QImageIOHandler::Transformations orientation = orientations[header.orientation].display;
     image = std::move(image).mirrored(orientation.testFlag(QImageIOHandler::TransformationMirror),
@@ -343,24 +379,86 @@ QImage orientJpeg(QImage image, QByteArrayView jpeg)
     return image;
 }
 
+} // namespace
+
+LoadedImage loadJpeg(const QString &path, int imageIndex)
+{
+    QByteArray jpeg;
+    const QString error = readJpeg(path, imageIndex, jpeg);
+    if (!error.isEmpty())
+        return {imageIndex, error};
+
+    JpegHeader header;
+    QByteArrayView remaining(jpeg);
+    int count = imageIndex + 1;
+    if (const auto size = header.takeImage(remaining)) {
+        while (JpegHeader{}.takeImage(remaining))
+            ++count;
+        jpeg.truncate(size);
+    } else if (imageIndex) {
+        // Only the primary image can be recovered from a truncated file.
+        return {imageIndex, QStringLiteral("The requested JPEG image is missing.")};
+    }
+
+    const auto handle = tj3Init(TJINIT_DECOMPRESS);
+    if (!handle)
+        return {imageIndex, QStringLiteral("Cannot initialize JPEG decoder")};
+    const auto cleanup = qScopeGuard([&] { tj3Destroy(handle); });
+    const auto bytes = reinterpret_cast<const unsigned char *>(jpeg.constData());
+    const int limit = QImageReader::allocationLimit();
+    // A recoverable warning can accompany a successful decode.
+    const auto failed = [handle](int status) {
+        return status < 0 && tj3GetErrorCode(handle) != TJERR_WARNING;
+    };
+    if (tj3Set(handle, TJPARAM_MAXMEMORY, limit) < 0
+        || tj3Set(handle, TJPARAM_SAVEMARKERS, 4) < 0
+        || failed(tj3DecompressHeader(handle, bytes, size_t(jpeg.size()))))
+        return {imageIndex, QString::fromUtf8(tj3GetErrorStr(handle))};
+
+    QImage image;
+    const int colorspace = tj3Get(handle, TJPARAM_COLORSPACE);
+    if (tj3Get(handle, TJPARAM_PRECISION) != 8
+        || colorspace == TJCS_CMYK || colorspace == TJCS_YCCK) {
+        // Qt retains its handling of CMYK profiles and higher-precision samples.
+        QBuffer buffer(&jpeg);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer, "jpeg");
+        if (!reader.read(&image))
+            return {imageIndex, reader.errorString()};
+    } else {
+        const int width = tj3Get(handle, TJPARAM_JPEGWIDTH);
+        const int height = tj3Get(handle, TJPARAM_JPEGHEIGHT);
+        if (width <= 0 || height <= 0 || width > INT_MAX / 4
+            || (limit > 0 && quint64(width) * height * 4 > quint64(limit) * 1024 * 1024))
+            return {imageIndex, QStringLiteral("JPEG exceeds image allocation limit")};
+        image = QImage(width, height, QImage::Format_RGB32);
+        if (image.isNull())
+            return {imageIndex, QStringLiteral("Cannot allocate JPEG image")};
+        const int format = Q_BYTE_ORDER == Q_LITTLE_ENDIAN ? TJPF_BGRA : TJPF_ARGB;
+        if (failed(tj3Decompress8(handle, bytes, size_t(jpeg.size()), image.bits(),
+                                  int(image.bytesPerLine()), format)))
+            return {imageIndex, QString::fromUtf8(tj3GetErrorStr(handle))};
+        unsigned char *profile = nullptr;
+        size_t size = 0;
+        if (tj3GetICCProfile(handle, &profile, &size) == 0 && profile)
+            image.setColorSpace(QColorSpace::fromIccProfile(
+                QByteArray(reinterpret_cast<const char *>(profile), qsizetype(size))));
+        tj3Free(profile);
+    }
+    return {imageIndex, {}, orientJpeg(std::move(image), header), count};
+}
+
 QString writeLosslessJpeg(QIODevice &file, const SaveSource &source, bool &usedExifOrientation)
 {
     if (!source.isJpeg())
         return QStringLiteral("Lossless optimization requires a JPEG source.");
-    const QString changed = QStringLiteral("The original JPEG changed. Reload it before saving.");
-    if (fileStamp(QFileInfo(source.path)) != source.stamp)
-        return changed;
-    QFile input(source.path);
-    if (!input.open(QIODevice::ReadOnly))
-        return input.errorString();
-    QByteArray jpeg = input.readAll();
-    if (input.error() != QFileDevice::NoError)
-        return input.errorString();
-    if (jpeg.size() != source.stamp.first || fileStamp(QFileInfo(source.path)) != source.stamp)
-        return changed;
+    QByteArray jpeg;
+    const QString error = readJpeg(source.path, source.imageIndex, jpeg, &source.stamp);
+    if (!error.isEmpty())
+        return error;
     JpegHeader header;
     if (!header.prepareForSave(jpeg))
-        return QStringLiteral("Cannot locate the complete main JPEG image.");
+        return QStringLiteral("Cannot locate the complete JPEG image.");
 
     const auto write = [&file](QByteArrayView bytes) {
         return file.write(bytes.data(), bytes.size()) == bytes.size() ? QString() : file.errorString();
@@ -394,7 +492,7 @@ QString writeLosslessJpeg(QIODevice &file, const SaveSource &source, bool &usedE
                 return write(best);
             // Markers may move. Only reuse the optimized bytes with matching EXIF.
             JpegHeader next;
-            if (next.read(best) && next.exifData(best) == header.exifData(jpeg)) {
+            if (next.scan(best) && next.validExif && next.exifData(best) == header.exifData(jpeg)) {
                 jpeg.assign(best);
                 header = next;
             }

@@ -40,8 +40,7 @@ static QByteArray withMarker(QByteArray jpeg, const QByteArray &marker)
 
 static SaveSource openJpeg(const QString &path)
 {
-    QString error;
-    return {loadJpeg(path, error), path, fileStamp(QFileInfo(path))};
+    return {loadImageFile(path).image, path, fileStamp(QFileInfo(path))};
 }
 
 // Transposing the DCT can change integer IDCT rounding by a few levels.
@@ -194,7 +193,8 @@ int main(int argc, char **argv)
         auto src = openJpeg(photo);
         src.quarterTurns = turns;
         save(src, {output, 90, true}, &usedExif);
-        const auto result = openJpeg(output);
+        const auto result = loadImageFile(output);
+        check(result.imageCount == 1, "saved JPEG contains one image");
         const auto expected = src.rotatedImage();
         check((!turns || usedExif) ? result.image == expected : samePhoto(result.image, expected),
               "saved JPEG matches the displayed image");
@@ -221,6 +221,25 @@ int main(int argc, char **argv)
     check(saveJpeg(scan) == bytes && !usedExif, "optimize just the document scan");
     check(readFile(photo) == scan, "extracting the main image leaves the source intact");
     check(saveJpeg(scan, 1) == expected && usedExif, "omit embedded original on EXIF rotation");
+    // Selecting a different image must change the source of lossless saves too.
+    const auto sequence = second + QByteArray(4, '\0') + scan;
+    writeFixture(photo, sequence);
+    const auto selected = loadImageFile(photo, 1);
+    check(selected.index == 1 && selected.imageCount == 3 && selected.image == rotated.image
+              && selected.image.colorSpace() == rotated.image.colorSpace(),
+          "selected image uses its own EXIF orientation and ICC profile");
+    SaveSource extra{selected.image, photo, fileStamp(QFileInfo(photo)), 0, selected.index};
+    save(extra, {output, 90, true});
+    check(readFile(output) == bytes, "optimize only the selected JPEG");
+    extra.quarterTurns = 1;
+    save(extra, {output, 90, true}, &usedExif);
+    check(readFile(output) == expected && usedExif, "rotate only the selected JPEG");
+    for (int missing : {-1, selected.imageCount}) {
+        extra.imageIndex = missing;
+        check(!saveImage(extra, {output, 90, true}).isEmpty() && readFile(output) == expected,
+              "missing selected image leaves the destination intact");
+    }
+    check(readFile(photo) == sequence, "selecting and exporting an image leaves its file intact");
     expected[markerOffset + 28] = 1;
     check(saveJpeg(original, -1) == expected && usedExif, "optimize when the turn cancels EXIF");
     check(saveJpeg(withMarker(bytes, mpf) + second + original) == bytes,
@@ -393,6 +412,24 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "Reading %s: %s\n", qPrintable(path), qPrintable(reader.errorString()));
             ++failures;
             continue;
+        }
+        const auto name = QFileInfo(path).fileName();
+        if (name == "kollada_animation.webp" || name == "example.heic") {
+            const auto first = loadImageFile(path);
+            const auto second = loadImageFile(path, 1);
+            check(first.index == 0 && first.imageCount == 2 && first.image == decoded,
+                  "first image is the default");
+            check(second.index == 1 && second.imageCount == 2 && second && second.image != first.image,
+                  "second image is distinct");
+            const auto missing = loadImageFile(path, 2);
+            check(!missing && missing.index == 2 && !missing.error.isEmpty(),
+                  "missing image does not fall back to first");
+            if (name == "example.heic")
+                check(reader.jumpToImage(1) && reader.read() == second.image
+                          && reader.jumpToImage(0) && reader.read() == decoded,
+                      "HEIF random access returns to primary");
+            else
+                check(reader.read() == second.image, "WebP selection composites previous frames");
         }
         const SaveSource sample{decoded, path, {}};
         save(sample, {png});

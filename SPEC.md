@@ -53,6 +53,7 @@ iv <path-to-image>
 | --- | --- |
 | Left arrow | Select the preceding image in the sorted list. |
 | Right arrow | Select the following image in the sorted list. |
+| 1 through 9, including the numeric keypad | Select an image within the current file in the same window. 1 selects the main image. Ignore unavailable numbers, modified shortcuts and auto-repeat. |
 | R / Shift+R | Rotate 90° clockwise / counterclockwise. Ignore auto-repeat and do nothing when no image is loaded. Leave the source file unchanged. |
 | Ctrl+C / Command+C on macOS | Copy the full-resolution image to the clipboard, including decoded orientation, rotation and transparency, without temporary sharpening or gamma. Do nothing when no image is loaded. Holding the shortcut does not repeatedly copy. |
 | Ctrl+Shift+S / Command+Shift+S on macOS | Open Save As for the current image. Ignore auto-repeat. |
@@ -72,6 +73,11 @@ Navigation stops at the first and last files without wrapping. Touchpad or touch
 gestures work when the operating system delivers the corresponding mouse events.
 Window and image dragging begin after the platform drag-distance threshold is reached.
 
+The number keys select the first nine images in a file. Switching images
+resets the view and temporary effects. Re-selecting the displayed image
+leaves its view unchanged. Opening or navigating to a file selects its
+main image. Unrelated folder changes preserve the current image.
+
 Copying an image with the shortcut or context menu shows an "Image copied" notice
 near the bottom center for two seconds. Copying again restarts the timer. The
 notice does not take focus or intercept mouse input, and appears in both window
@@ -87,12 +93,13 @@ either dialog leaves existing files untouched.
 
 - Save the image and rotation selected when the command was invoked, at full
   resolution. Exclude pan, zoom, temporary gamma and sharpening.
-- Save only the main image. For lossless JPEG saves, remove appended data
+- Save only the displayed image, initially the main image. For lossless JPEG
+  saves, isolate the selected JPEG stream and remove appended data
   (including original photos, additional frames and video), MPF indexes,
   associated camera XMP and JPEG previews before optimizing, rotating or
   copying. Remove JFIF thumbnails while retaining the density information.
   Respect marker lengths across scans so embedded end markers do not truncate
-  the image. If the main image has no identifiable end, leave the destination
+  the image. If the selected image has no identifiable end, leave the destination
   untouched. Explain the omission of extra images and video in the JPEG dialog.
 - PNG preserves transparency. New JPEGs use Jpegli with a user-selectable
   quality of 1–100, initially 90. Use 4:2:0 chroma subsampling up to quality
@@ -115,7 +122,7 @@ either dialog leaves existing files untouched.
 - For unrotated JPEG-to-JPEG saves, default to **Optimize without quality loss**. Use
   libjpeg-turbo to generate sequential and progressive JPEGs from the original
   coefficients, retaining the EXIF orientation and ICC profile. Keep the
-  smallest of the isolated main image and both optimized files, preferring the
+  smallest of the isolated selected image and both optimized files, preferring the
   original compression on ties. Skip optimization for private JFIF or Adobe
   marker extensions and recoverable JPEG warnings.
 - For either lossless option, report an error if the source file's recorded
@@ -199,6 +206,14 @@ CurrentDir/filename (position/total) - width × height - Image Viewer version
 
 `CurrentDir` is the containing folder's final name, not its full absolute path.
 `position` is one-based. The title updates with the selection and file count.
+For files with multiple images, insert `Image N` between the file position
+and resolution. The main image shows `(10/151) - Image 1 - 2550 × 1622` and
+the second shows `(10/151) - Image 2 - 2304 × 4096`. Omit the image number
+for single images, while loading a file and on decoding errors.
+Count complete top-level JPEGs, primary and other top-level HEIF images, and
+frames reported by the image reader. Exclude thumbnails and attached videos.
+Cache the count with the decoded image and keep the selection through rotation.
+In fullscreen, briefly show the selected image number and total on a switch.
 Resolution is the decoded image's width and height in pixels, after orientation,
 and appears once decoding finishes. It is omitted while loading or on a decoding error.
 Usage, invalid-startup-path, and empty-folder views use `Image Viewer version` as the title.
@@ -211,7 +226,11 @@ Usage, invalid-startup-path, and empty-folder views use `Image Viewer version` a
   in flight. Each JP2 request uses an independent OpenJPEG decoder.
 - Prioritize the current selection, then its nearest neighbors.
 - Display cached images without waiting for disk access or decoding. Display a
-  loading message when the selected image is not yet cached.
+  loading message when the selected file is not yet cached.
+- Decode additional images on demand. Cache the main image and the most
+  recently viewed extra image for the current file. Keep the previous image
+  visible during decoding. Only the latest selection can replace it. If the
+  requested image cannot be decoded, show a notice and keep the previous image.
 - Evict cached entries outside the current range and invalidate changed files.
 - Accept background results only when the file still belongs to the current
   cache range and its recorded size and modification time still match.
@@ -323,16 +342,18 @@ updated with the generated binaries.
 
 WebP support uses Qt Image Formats 6.8.3's static WebP plugin with libwebp 1.6.0.
 Configuration downloads checksum-verified source archives. Lossy, lossless, and
-transparent WebP images are supported; animated WebP displays its first frame.
+transparent WebP images are supported. Animated WebP opens on the first frame.
+Composite intervening frames in order when selecting a later frame.
 
 HEIC and HEVC-encoded HEIF support uses a static Qt image plugin backed by
 libheif 1.23.4 and libde265 1.1.2, built from checksum-verified source archives.
-No system HEIC codec is required. The primary image is displayed; auxiliary
-images, bursts, and sequences are not browsed separately. Container rotation,
+No system HEIC codec is required. Display the primary image first, followed
+by the remaining top-level images in container order. Exclude thumbnails,
+grid tiles and auxiliary images. Container rotation,
 mirroring, cropping, and transparency are applied. High-bit-depth images are
 converted to 8-bit RGBA for display. Each background request uses its own decoder.
 
 AVIF support shares the HEIF reader and uses bundled libaom 3.13.3 for AV1
-decoding. The primary still image is displayed, including transparency and
+decoding. The primary still image is displayed by default, including transparency and
 container transformations. Animation playback is not supported. Building requires
 Perl and an assembler (NASM or Yasm) on x86/x64.

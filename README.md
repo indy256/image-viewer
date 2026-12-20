@@ -14,6 +14,16 @@ iv photo.jpg
 Browse PNG, JPEG, JP2, WebP, HEIC, and AVIF images in the same folder alphabetically with the Left and Right arrow keys
 or the mouse wheel (up for previous, down for next).
 Photos automatically fit the window, and newly added files appear without restarting.
+The window title shows the file's position in the folder, such as `(10/151)`.
+For files with multiple images, it also shows the selected image number,
+such as `(10/151) - Image 1 - 2550 × 1622`. Thumbnails and attached videos
+do not count.
+
+Press **1** through **9** to view an image within the current file.
+**1** returns to the main image. For a document scan that includes the
+original camera photo, press **2** to see that photo in the same window.
+Unavailable numbers do nothing. Left and Right still switch files.
+
 Hold Ctrl and scroll up / down to zoom in / out while keeping the image point under
 the pointer fixed (10%–800% of the fitted size). Drag with the right mouse button
 to move the image within the viewer. Loading another image or choosing
@@ -33,10 +43,10 @@ Use **Save As…** from the right-click menu or press **Ctrl+Shift+S**
 PNG preserves transparency. JPEG fills transparent areas with white.
 Zoom, panning, sharpening and gamma do not affect saved images.
 
-**Save As…** keeps only the main image. For example, saving a document scan
-leaves out the original camera photo embedded by the scanner. Extra JPEG
-frames, thumbnails and attached video are omitted. Save to a different
-filename to keep those extras in the source file.
+**Save As…** keeps only the displayed image. Saving a document scan leaves
+out the embedded original. To save the original separately, select it with
+**2** before using **Save As…**. Other images, thumbnails and attached video
+are omitted. Choose a different filename to keep the source file intact.
 
 When saving a JPEG as another JPEG, the default depends on whether you turned it.
 
@@ -46,7 +56,7 @@ When saving a JPEG as another JPEG, the default depends on whether you turned it
   shows “Saved with EXIF orientation”. Some apps ignore this setting. For
   those apps, save as PNG or re-encode the JPEG.
 - **Optimize without quality loss** keeps the original pixels, EXIF orientation
-  and color profile. It keeps the main image's existing compression if
+  and color profile. It keeps the selected image's existing compression if
   optimization can't make it smaller.
 
 Choose **Re-encode with Jpegli** to set a quality from 1 to 100 (default 90).
@@ -82,8 +92,9 @@ The updater replaces the app without creating a backup or rolling back. Diagnost
 logs remain in a `.iv-update-*` folder beside the app. Older releases with
 mixed-case asset names are supported.
 Your window size and position are remembered when switching modes.
-WebP supports transparency; animated WebP shows its first frame.
-HEIC/HEIF and AVIF display the primary photo, with rotation and cropping applied.
+WebP supports transparency. Animated WebP opens on its first frame.
+HEIC/HEIF and AVIF open on the primary photo, with rotation and cropping applied.
+Use the number keys to view other WebP frames or top-level HEIF images.
 AVIF animation playback is not supported.
 
 Building AVIF requires Perl and, on x86/x64, NASM or Yasm on PATH.

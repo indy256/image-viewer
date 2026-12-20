@@ -278,7 +278,7 @@ qt_add_plugin(iv_heic STATIC CLASS_NAME HeicPlugin heicplugin.cpp)
 target_include_directories(iv_heic PRIVATE ${libheif_SOURCE_DIR}/libheif/api ${libheif_BINARY_DIR})
 target_link_libraries(iv_heic PRIVATE Qt6::Gui heif)
 
-add_library(iv_imageio STATIC imageio.h jpegloader.cpp jpegtransform.cpp imagesaver.cpp)
+add_library(iv_imageio STATIC imageio.h imageloader.cpp jpeg.cpp imagesaver.cpp)
 target_include_directories(iv_imageio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(iv_imageio PUBLIC Qt6::Gui PRIVATE iv_jpegli)
 
@@ -339,7 +339,9 @@ if(IMAGE_VIEWER_BUILD_TESTS)
     add_test(NAME imagesaver COMMAND imagesaver_test
         ${qtimageformats_SOURCE_DIR}/tests/shared/images/jp2/logo.jp2
         ${qtimageformats_SOURCE_DIR}/tests/auto/webp/images/kollada_lossless.webp
+        ${qtimageformats_SOURCE_DIR}/tests/auto/webp/images/kollada_animation.webp
         ${libheif_SOURCE_DIR}/tests/data/with-alpha-512x512.heic
+        ${libheif_SOURCE_DIR}/examples/example.heic
         ${libheif_SOURCE_DIR}/examples/example.avif)
 endif()
 

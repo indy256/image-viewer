@@ -5,6 +5,7 @@
 #include <QImageIOPlugin>
 #include <QImageReader>
 #include <QIODevice>
+#include <QList>
 #include <libheif/heif.h>
 #include <cstring>
 #include <memory>
@@ -32,22 +33,27 @@ struct HeifLibrary
 
 class HeicHandler final : public QImageIOHandler
 {
-public:
-    bool canRead() const override { return hasHeifSignature(device()); }
+    using Context = std::unique_ptr<heif_context, decltype(&heif_context_free)>;
+    mutable QByteArray bytes_; // Must outlive the libheif context.
+    mutable Context context_{nullptr, heif_context_free};
+    mutable QList<heif_item_id> ids_;
+    int imageIndex_ = 0;
+    bool read_ = false;
 
-    bool read(QImage *output) override
+    bool open() const
     {
+        if (context_)
+            return true;
         static const HeifLibrary library;
-        if (library.error.code != heif_error_Ok || !output || !canRead())
+        if (library.error.code != heif_error_Ok || !hasHeifSignature(device()))
             return false;
         // Bound both compressed input and decoded allocations before decoding.
         const int allocationLimit = QImageReader::allocationLimit();
         const quint64 budget = quint64(allocationLimit > 0 ? allocationLimit : 1024) * 1024 * 1024;
-        const QByteArray bytes = device()->read(qint64(budget + 1));
-        if (bytes.isEmpty() || quint64(bytes.size()) > budget)
+        bytes_ = device()->read(qint64(budget + 1));
+        if (bytes_.isEmpty() || quint64(bytes_.size()) > budget)
             return false;
-        std::unique_ptr<heif_context, decltype(&heif_context_free)>
-            context(heif_context_alloc(), heif_context_free);
+        Context context(heif_context_alloc(), heif_context_free);
         if (!context)
             return false;
         auto *limits = heif_context_get_security_limits(context.get());
@@ -55,18 +61,52 @@ public:
         limits->max_memory_block_size = budget;
         limits->max_total_memory = budget;
         heif_context_set_max_decoding_threads(context.get(), 0);
-        if (heif_context_read_from_memory_without_copy(context.get(), bytes.constData(),
-                size_t(bytes.size()), nullptr).code != heif_error_Ok)
+        if (heif_context_read_from_memory_without_copy(context.get(), bytes_.constData(),
+                size_t(bytes_.size()), nullptr).code != heif_error_Ok)
+            return false;
+
+        // Key 1 always means the primary image, regardless of container order.
+        heif_item_id primary;
+        if (heif_context_get_primary_image_ID(context.get(), &primary).code != heif_error_Ok)
+            return false;
+        const int count = heif_context_get_number_of_top_level_images(context.get());
+        ids_.resize(count);
+        if (heif_context_get_list_of_top_level_image_IDs(context.get(), ids_.data(), count) != count)
+            return false;
+        ids_.removeOne(primary);
+        ids_.prepend(primary);
+        context_ = std::move(context);
+        return true;
+    }
+
+public:
+    bool canRead() const override { return context_ ? !read_ : hasHeifSignature(device()); }
+    int imageCount() const override { return open() ? int(ids_.size()) : 0; }
+    int currentImageNumber() const override { return imageIndex_; }
+
+    bool jumpToImage(int index) override
+    {
+        if (index < 0 || index >= imageCount())
+            return false;
+        imageIndex_ = index;
+        read_ = false;
+        return true;
+    }
+
+    bool read(QImage *output) override
+    {
+        if (!output || read_ || !open())
             return false;
         heif_image_handle *rawHandle = nullptr;
-        const auto handleError = heif_context_get_primary_image_handle(context.get(), &rawHandle);
+        const auto handleError = heif_context_get_image_handle(context_.get(), ids_.at(imageIndex_), &rawHandle);
         std::unique_ptr<heif_image_handle, decltype(&heif_image_handle_release)>
             handle(rawHandle, heif_image_handle_release);
         if (handleError.code != heif_error_Ok || !handle)
             return false;
         const int width = heif_image_handle_get_width(handle.get());
         const int height = heif_image_handle_get_height(handle.get());
-        if (width <= 0 || height <= 0 || quint64(width) * height > budget / 8)
+        const auto *limits = heif_context_get_security_limits(context_.get());
+        if (width <= 0 || height <= 0 || quint64(width) * height > limits->max_image_size_pixels)
             return false;
         std::unique_ptr<heif_decoding_options, decltype(&heif_decoding_options_free)>
             options(heif_decoding_options_alloc(), heif_decoding_options_free);
@@ -85,7 +125,7 @@ public:
                          heif_image_get_height(image.get(), heif_channel_interleaved));
         QImage result;
         if (size.width() <= 0 || size.height() <= 0
-            || quint64(size.width()) * size.height() > budget / 8
+            || quint64(size.width()) * size.height() > limits->max_image_size_pixels
             || !allocateImage(size, QImage::Format_RGBA8888, &result))
             return false;
         int stride = 0;
@@ -106,6 +146,7 @@ public:
                 }
             }
         }
+        read_ = true;
         *output = std::move(result);
         return true;
     }

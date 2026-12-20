@@ -26,13 +26,24 @@ inline QByteArray imageFormat(const QFileInfo &file)
     return {};
 }
 
-QImage loadJpeg(const QString &path, QString &error);
+struct LoadedImage {
+    int index = 0; // Zero selects the primary image. Keep the index on failure too.
+    QString error;
+    QImage image;
+    int imageCount = 0;
+
+    explicit operator bool() const { return !image.isNull(); }
+};
+
+LoadedImage loadImageFile(const QString &path, int imageIndex = 0);
+LoadedImage loadJpeg(const QString &path, int imageIndex);
 
 struct SaveSource {
     QImage image;
     QString path;
     FileStamp stamp;
     int quarterTurns = 0; // Clockwise, after the source's EXIF orientation.
+    int imageIndex = 0;
 
     bool isJpeg() const { return imageFormat(QFileInfo(path)) == "jpeg"; }
     QImage rotatedImage() const;
@@ -52,7 +63,6 @@ struct SaveOptions {
     }
 };
 
-QImage orientJpeg(QImage image, QByteArrayView jpeg);
 QString writeLosslessJpeg(QIODevice &file, const SaveSource &source, bool &usedExifOrientation);
 
 // Returns an empty string after a successful commit, otherwise an error.

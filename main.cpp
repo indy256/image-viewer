@@ -115,7 +115,8 @@ public:
         connect(&refreshTimer_, &QTimer::timeout, this, [this] { refreshDirectory(); });
         if (arguments.size() != 2) {
             message_ = tr("Usage: iv <file.png|file.jpg|file.jp2|file.webp|file.heic|file.heif|file.avif>\n\n"
-                          "Left / Right: previous / next image\nCtrl + mouse wheel: zoom at the pointer\n"
+                          "Left / Right: previous / next file\n1-9: select an image in the current file\n"
+                          "Ctrl + mouse wheel: zoom at the pointer\n"
                           "Right-button drag: move the image\nR / Shift+R: rotate clockwise / counterclockwise\n"
                           "Up / Down: increase / decrease temporary gamma\nF / Enter: toggle full screen\n"
                           "s: toggle temporary mild sharpening\nS (Shift+S): toggle temporary strong sharpening\n"
@@ -144,7 +145,6 @@ public:
             if (!watchedPaths.isEmpty())
                 watcher_.removePaths(watchedPaths);
             cache_.clear();
-            setImage({});
             files_.clear();
             stamps_.clear();
             index_ = -1;
@@ -218,7 +218,7 @@ private:
         imageDrag_.reset();
         closeButton_.hide();
         QMenu menu(this);
-        const bool hasImage = !image_.isNull();
+        const bool hasImage = bool(current_);
         auto *fullscreen = menu.addAction(tr("Fullscreen\tF / Enter"), this,
                                          &ImageViewer::toggleFullScreen);
         fullscreen->setCheckable(true);
@@ -379,6 +379,13 @@ protected:
 
     void keyPressEvent(QKeyEvent *event) override
     {
+        if (event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9
+            && (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::KeypadModifier)) {
+            if (!event->isAutoRepeat())
+                selectImage(event->key() - Qt::Key_1);
+            event->accept();
+            return;
+        }
         if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
             setGamma(gammaTenths_ + (event->key() == Qt::Key_Up ? 1 : -1));
             event->accept();
@@ -386,7 +393,7 @@ protected:
         }
         if (event->key() == Qt::Key_S
             && (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)) {
-            if (!event->isAutoRepeat() && !image_.isNull()) {
+            if (!event->isAutoRepeat() && current_) {
                 const bool uppercase = event->text().isEmpty()
                     ? event->modifiers().testFlag(Qt::ShiftModifier)
                     : event->text() == QLatin1String("S");
@@ -445,7 +452,7 @@ protected:
     {
         QPainter painter(this);
         painter.fillRect(rect(), QColor(28, 28, 28));
-        if (image_.isNull()) {
+        if (!current_) {
             painter.setPen(Qt::white);
             painter.drawText(rect().adjusted(24, 24, -24, -24),
                              Qt::AlignCenter | Qt::TextWordWrap, message_);
@@ -500,7 +507,7 @@ private:
 
     QSize displaySize() const
     {
-        return quarterTurns_ % 2 ? image_.size().transposed() : image_.size();
+        return quarterTurns_ % 2 ? current_.image.size().transposed() : current_.image.size();
     }
 
     void drawImage(QPainter &painter, const QRectF &target) const
@@ -510,7 +517,7 @@ private:
         painter.setRenderHint(QPainter::SmoothPixmapTransform, pixels != QSizeF(displaySize()));
         // Rotate at paint time so the full-resolution cache stays untouched.
         if (!quarterTurns_) {
-            painter.drawImage(target, image_);
+            painter.drawImage(target, current_.image);
             return;
         }
         painter.save();
@@ -518,7 +525,7 @@ private:
         painter.rotate(90 * quarterTurns_);
         QRectF local(QPointF(), quarterTurns_ % 2 ? target.size().transposed() : target.size());
         local.moveCenter(QPointF());
-        painter.drawImage(local, image_);
+        painter.drawImage(local, current_.image);
         painter.restore();
     }
 
@@ -537,7 +544,7 @@ private:
         if (!imageDrag_->started && delta.manhattanLength() < QApplication::startDragDistance())
             return;
         imageDrag_ = ImageDrag{position, true};
-        if (!image_.isNull() && !delta.isNull()) {
+        if (current_ && !delta.isNull()) {
             view_.offset += delta;
             updateImageView();
         }
@@ -550,7 +557,7 @@ private:
 
     void zoomAt(double factor, const QPointF &anchor)
     {
-        if (image_.isNull())
+        if (!current_)
             return;
         const double zoom = std::clamp(view_.zoom * factor, 0.1, 8.0);
         if (qFuzzyCompare(zoom, view_.zoom))
@@ -569,14 +576,14 @@ private:
     void updateImageActions()
     {
         for (auto *action : {copyAction_, rotateRightAction_, rotateLeftAction_})
-            action->setEnabled(!image_.isNull());
-        saveAction_->setEnabled(!image_.isNull() && !saving_);
+            action->setEnabled(bool(current_));
+        saveAction_->setEnabled(current_ && !saving_);
     }
 
     SaveSource currentSource() const
     {
         const QString &path = files_.at(index_);
-        return {image_, path, stamps_.value(path), quarterTurns_};
+        return {current_.image, path, stamps_.value(path), quarterTurns_, current_.index};
     }
 
     void copyImage()
@@ -651,7 +658,7 @@ private:
 
     void setSharpening(Sharpening value)
     {
-        if (image_.isNull() || sharpening_ == value)
+        if (!current_ || sharpening_ == value)
             return;
         sharpening_ = value;
         updateImageView();
@@ -660,7 +667,7 @@ private:
     void setGamma(int value)
     {
         value = std::clamp(value, 1, 40);
-        if (image_.isNull() || gammaTenths_ == value)
+        if (!current_ || gammaTenths_ == value)
             return;
         gammaTenths_ = value;
         updateImageView();
@@ -728,6 +735,22 @@ private:
         }
     }
 
+    void selectImage(int imageIndex)
+    {
+        if (imageIndex >= current_.imageCount)
+            return;
+        // Leave the current image visible until its replacement is ready.
+        if (imageIndex && imageIndex != extra_.index) {
+            requestedImage_ = imageIndex;
+            preload();
+            return;
+        }
+        if (imageIndex == current_.index)
+            requestedImage_ = 0;
+        else
+            showImage(imageIndex ? extra_ : cache_.value(files_.at(index_)));
+    }
+
     void refreshDirectory(const QString &preferredPath = {})
     {
         const QString selected = !preferredPath.isEmpty() ? preferredPath
@@ -770,12 +793,7 @@ private:
             watcher_.addPaths(added);
         if (files == files_ && stamps == stamps_ && preferredPath.isEmpty())
             return;
-        for (auto it = cache_.begin(); it != cache_.end();) {
-            if (!stamps.contains(it.key()) || stamps.value(it.key()) != stamps_.value(it.key()))
-                it = cache_.erase(it);
-            else
-                ++it;
-        }
+        cache_.removeIf([&](auto it) { return stamps.value(it.key()) != stamps_.value(it.key()); });
         const qsizetype previousIndex = index_;
         files_ = std::move(files);
         stamps_ = std::move(stamps);
@@ -800,7 +818,7 @@ private:
         }
         if (index_ < 0)
             index_ = std::clamp(previousIndex, qsizetype(0), files_.size() - 1);
-        loadImage();
+        loadImage(preferredPath.isEmpty() && files_.at(index_) == selected);
     }
 
     void restoreWindowedGeometry()
@@ -863,7 +881,7 @@ private:
 
     void fitWindowToImage()
     {
-        if (!fitPending_ || isFullScreen() || image_.isNull())
+        if (!fitPending_ || isFullScreen() || !current_)
             return;
         const QRect area = screen()->availableGeometry();
         const QSize decoration = frameGeometry().size() - size();
@@ -885,22 +903,20 @@ private:
         fitPending_ = false;
     }
 
-    void loadImage()
+    void loadImage(bool keepSelection = false)
     {
-        for (auto it = cache_.begin(); it != cache_.end();) {
-            if (!inCacheRange(files_.indexOf(it.key())))
-                it = cache_.erase(it);
-            else
-                ++it;
+        cache_.removeIf([this](auto it) { return !inCacheRange(files_.indexOf(it.key())); });
+        const auto &path = files_.at(index_);
+        if (keepSelection && current_ && cache_.contains(path)) {
+            updateTitle(QFileInfo(path));
+        } else {
+            extra_ = {};
+            if (!keepSelection)
+                notice_.hide();
+            showImage(cache_.value(path));
         }
-        showCachedImage();
         preload();
     }
-
-    struct CachedImage {
-        QImage image;
-        QString error;
-    };
 
     bool inCacheRange(qsizetype index) const
     {
@@ -908,11 +924,15 @@ private:
             && index >= index_ - preloadRadius_ && index <= index_ + preloadRadius_;
     }
 
-    void setImage(const QImage &image)
+    void setImage(const LoadedImage &next)
     {
-        if (image_.cacheKey() == image.cacheKey())
+        requestedImage_ = 0;
+        if (!next)
+            extra_ = {};
+        const auto previous = current_.image.cacheKey();
+        current_ = next;
+        if (current_.image.cacheKey() == previous)
             return;
-        image_ = image;
         quarterTurns_ = 0;
         view_ = {};
         imageDrag_.reset();
@@ -922,17 +942,17 @@ private:
         updateImageActions();
     }
 
-    void showCachedImage()
+    void showImage(const LoadedImage &next)
     {
-        const QString &path = files_.at(index_);
-        const QFileInfo file(path);
-        const auto it = cache_.constFind(path);
-        setImage(it == cache_.cend() ? QImage() : it->image);
-        if (it == cache_.cend())
-            message_ = tr("Loading %1...").arg(file.fileName());
-        else if (image_.isNull())
+        const QFileInfo file(files_.at(index_));
+        if (isFullScreen() && next.index != current_.index && next.imageCount > 1)
+            showNotice(tr("Image %1 of %2").arg(next.index + 1).arg(next.imageCount));
+        setImage(next);
+        if (!current_.error.isEmpty())
             message_ = tr("Could not open %1\n%2\n\nUse Left / Right to continue.")
-                           .arg(file.fileName(), it->error);
+                           .arg(file.fileName(), current_.error);
+        else if (!current_)
+            message_ = tr("Loading %1...").arg(file.fileName());
         else
             message_.clear();
         updateTitle(file);
@@ -942,13 +962,37 @@ private:
 
     void updateTitle(const QFileInfo &file)
     {
+        const QString selected = current_.imageCount > 1
+            ? tr(" - Image %1").arg(current_.index + 1) : QString();
         const QSize pixels = displaySize();
-        const QString resolution = image_.isNull() ? QString()
-            : tr(" - %1 \u00d7 %2").arg(pixels.width()).arg(pixels.height());
-        setWindowTitle(tr("%1 (%2/%3)%4 - Image Viewer %5")
+        const QString resolution = current_
+            ? tr(" - %1 \u00d7 %2").arg(pixels.width()).arg(pixels.height()) : QString();
+        setWindowTitle(tr("%1 (%2/%3)%4%5 - Image Viewer %6")
                            .arg(file.absoluteDir().dirName() + QLatin1Char('/') + file.fileName())
-                           .arg(index_ + 1).arg(files_.size()).arg(resolution)
+                           .arg(index_ + 1).arg(files_.size()).arg(selected).arg(resolution)
                            .arg(QCoreApplication::applicationVersion()));
+    }
+
+    void acceptDecode(const QString &path, const FileStamp &stamp, const LoadedImage &result)
+    {
+        const qsizetype index = files_.indexOf(path);
+        if (!inCacheRange(index) || stamps_.value(path) != stamp)
+            return;
+        if (!result.index) {
+            cache_.insert(path, result);
+        } else {
+            // A newer key press or file change supersedes this request.
+            if (index != index_ || result.index != requestedImage_)
+                return;
+            if (!result) {
+                requestedImage_ = 0;
+                showNotice(tr("Could not open image %1").arg(result.index + 1));
+                return;
+            }
+            extra_ = result;
+        }
+        if (index == index_)
+            showImage(result);
     }
 
     void preload()
@@ -959,28 +1003,16 @@ private:
             if (pending_.size() >= maxPendingDecodes_ || !inCacheRange(candidateIndex))
                 return;
             const QString path = files_.at(candidateIndex);
-            if (cache_.contains(path) || pending_.contains(path))
+            const int imageIndex = candidateIndex == index_ ? requestedImage_ : 0;
+            if (pending_.contains(path) || (!imageIndex && cache_.contains(path)))
                 return;
             pending_.insert(path);
             const FileStamp stamp = stamps_.value(path);
-            workers_.start([this, path, stamp] {
-                CachedImage result;
-                const QByteArray format = imageFormat(QFileInfo(path));
-                if (format == "jpeg") {
-                    result.image = loadJpeg(path, result.error);
-                } else {
-                    QImageReader reader(path, format);
-                    reader.setAutoTransform(true);
-                    result = {reader.read(), reader.errorString()};
-                }
+            workers_.start([this, path, stamp, imageIndex] {
+                auto result = loadImageFile(path, imageIndex);
                 QMetaObject::invokeMethod(this, [this, path, stamp, result = std::move(result)] {
                     pending_.remove(path);
-                    const qsizetype index = files_.indexOf(path);
-                    if (inCacheRange(index) && stamps_.value(path) == stamp) {
-                        cache_.insert(path, result);
-                        if (index == index_)
-                            showCachedImage();
-                    }
+                    acceptDecode(path, stamp, result);
                     preload();
                 }, Qt::QueuedConnection);
             });
@@ -1016,7 +1048,9 @@ private:
     QString directory_;
     QStringList files_;
     qsizetype index_ = -1;
-    QImage image_;
+    int requestedImage_ = 0;
+    LoadedImage current_;
+    LoadedImage extra_; // Only the most recently viewed extra image of this file.
     QImage adjustedImage_;
     Sharpening sharpening_ = Sharpening::Off;
     int gammaTenths_ = 10;
@@ -1024,7 +1058,7 @@ private:
     QFileSystemWatcher watcher_;
     QTimer refreshTimer_;
     QMap<QString, FileStamp> stamps_;
-    QMap<QString, CachedImage> cache_;
+    QMap<QString, LoadedImage> cache_;
     QSet<QString> pending_;
     QThreadPool workers_;
 };

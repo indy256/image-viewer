@@ -29,7 +29,7 @@ bool chooseJpegSettings(QWidget *parent, const SaveSource &source, SaveOptions &
     auto *controls = new QWidget;
     QRadioButton *optimize = nullptr;
     if (source.isJpeg()) {
-        auto *notice = new QLabel(tr("Only the main image is saved. Extra images, thumbnails "
+        auto *notice = new QLabel(tr("Only the displayed image is saved. Other images, thumbnails "
                                      "and attached videos are omitted."));
         notice->setWordWrap(true);
         layout->addWidget(notice);
