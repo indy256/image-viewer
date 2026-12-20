@@ -31,7 +31,10 @@ iv <path-to-image>
 ## Image presentation
 
 - Show one image at a time in a single client area.
-- Apply EXIF orientation during decoding.
+- Apply EXIF orientation during decoding. Rotate the displayed image on top
+  of that orientation, keeping the cached image unchanged. Show the rotated
+  dimensions in the title. Each turn restores the centered, fitted view and
+  preserves sharpening and gamma. Loading another image clears the rotation.
 - Center the image and scale it to fit the client area while preserving its
   aspect ratio by default. Ctrl+wheel scales the image from 10% to 800% of its
   fitted size, keeping the image point under the pointer fixed. Each wheel notch
@@ -50,7 +53,8 @@ iv <path-to-image>
 | --- | --- |
 | Left arrow | Select the preceding image in the sorted list. |
 | Right arrow | Select the following image in the sorted list. |
-| Ctrl+C / Command+C on macOS | Copy the full-resolution decoded image to the clipboard, including decoded orientation and transparency, without temporary sharpening or gamma. Do nothing when no image is loaded. Holding the shortcut does not repeatedly copy. |
+| R / Shift+R | Rotate 90° clockwise / counterclockwise. Ignore auto-repeat and do nothing when no image is loaded. Leave the source file unchanged. |
+| Ctrl+C / Command+C on macOS | Copy the full-resolution image to the clipboard, including decoded orientation, rotation and transparency, without temporary sharpening or gamma. Do nothing when no image is loaded. Holding the shortcut does not repeatedly copy. |
 | Ctrl+Shift+S / Command+Shift+S on macOS | Open Save As for the current image. Ignore auto-repeat. |
 | Mouse wheel up / down | Select the preceding / following image, one file per wheel notch. |
 | Ctrl + mouse wheel up / down | Zoom the current image in / out around the pointer without switching files. Do nothing when no image is loaded. |
@@ -60,7 +64,7 @@ iv <path-to-image>
 | Up / Down arrow | Increase / decrease temporary gamma in 0.1 steps, bounded to 0.1–4.0 (default 1.0). Uses output = input^(1/gamma): Up lightens midtones, Down darkens them, preserving black, white, and transparency. Holding a key repeats the adjustment. Works with sharpening and resets when another image loads; never modifies image files or persists between runs. |
 | Left-button double-click in the client area | Toggle fullscreen and windowed mode. |
 | Esc | Close the viewer. |
-| Right-click | Open a context menu in either window mode with fullscreen, previous/next image, copy image, Save As, sharpening (Off/Mild/Strong), gamma (increase/decrease/reset), and exit. Show current fullscreen and sharpening selections and gamma value. Disable unavailable commands. Esc dismisses the menu without closing the viewer. |
+| Right-click | Open a context menu in either window mode with fullscreen, previous/next image, copy image, Save As, clockwise and counterclockwise rotation, reset zoom, sharpening (Off/Mild/Strong), gamma (increase/decrease/reset), and exit. Show current fullscreen and sharpening selections and gamma value. Disable unavailable commands. Esc dismisses the menu without closing the viewer. |
 | Pointer over the top-right corner in fullscreen | Reveal a 48 by 48 logical-pixel button with a cross. Click it to close the viewer. It hides when the pointer leaves or fullscreen ends. |
 | Left-button press and drag in windowed mode | Move the window through the platform's system-move operation. |
 
@@ -81,20 +85,35 @@ Accept `.jpg`, `.jpeg` and `.png` case-insensitively. Use the selected filter
 for an omitted extension. Confirm any overwrite of the final path. Canceling
 either dialog leaves existing files untouched.
 
-- Save the image selected when the command was invoked, at its full decoded
+- Save the image and rotation selected when the command was invoked, at full
   resolution. Exclude pan, zoom, temporary gamma and sharpening.
 - PNG preserves transparency. New JPEGs use Jpegli with a user-selectable
   quality of 1–100, initially 90. Use 4:2:0 chroma subsampling up to quality
   90 and full 4:4:4 chroma above it. Composite transparency onto white. Apply
   decoded orientation once and retain the RGB color profile when available.
-- For JPEG-to-JPEG saves, default to **Optimize without quality loss**. Use
+- When saving a rotated JPEG as JPEG, default to **Rotate without quality loss**.
+  Treat a zero in a well-formed orientation field as normal (1) and reuse
+  that field when saving a turn.
+  Combine the requested turn with the primary EXIF orientation, including
+  any reflection. Use a perfect libjpeg-turbo coefficient transform, keep
+  the smaller sequential or progressive result, and reset the copied
+  orientation to normal. Never crop, leave an edge unturned or silently
+  re-encode. If the transform would affect partial blocks or the turn
+  cancels the original orientation, run the same lossless optimization as
+  for an unrotated JPEG before applying the requested EXIF orientation.
+  When optimization fails or would be unsafe, change only the EXIF orientation.
+  Warn in the dialog that some apps ignore EXIF and confirm this path with
+  a “Saved with EXIF orientation” notice. If orientation cannot be updated
+  safely, report an error and leave the destination untouched.
+- For unrotated JPEG-to-JPEG saves, default to **Optimize without quality loss**. Use
   libjpeg-turbo to generate sequential and progressive JPEGs from the original
   coefficients, retaining the EXIF orientation and ICC profile. Keep the
   smallest of the original and both optimized files, preferring the original
-  on ties. Copy the original bytes for files with appended data, MPF frames
-  or recoverable JPEG warnings. Report an error if the source file's recorded
+  on ties. Skip optimization for appended data, MPF frames, JFIF thumbnails,
+  extended Adobe markers and recoverable JPEG warnings.
+- For either lossless option, report an error if the source file's recorded
   size or modification time has changed. **Re-encode with Jpegli** enables
-  the quality controls.
+  the quality controls and applies rotation to the decoded pixels.
 - Disable Save As when no image is loaded or a save is in progress. Encode in
   a worker and commit the output atomically. Check the destination size and
   modification time again before replacing it. Report errors in a dialog and

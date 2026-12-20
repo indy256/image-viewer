@@ -4,15 +4,13 @@
 #include "imageio.h"
 
 #include <QColorSpace>
-#include <QFile>
 #include <QImageReader>
 #include <QImageWriter>
 #include <QPainter>
 #include <QSaveFile>
-#include <QScopeGuard>
+#include <QTransform>
 
 #include <lib/jpegli/encode.h>
-#include <turbojpeg.h>
 
 #include <algorithm>
 #include <csetjmp>
@@ -114,66 +112,14 @@ struct JpegliWriter {
     }
 };
 
-QString optimizeJpeg(QSaveFile &file, const SaveSource &source)
-{
-    if (!source.isJpeg())
-        return QStringLiteral("Lossless optimization requires a JPEG source.");
-    const QString changed = QStringLiteral("The original JPEG changed. Reload it before optimizing.");
-    if (fileStamp(QFileInfo(source.path)) != source.stamp)
-        return changed;
-    QFile input(source.path);
-    if (!input.open(QIODevice::ReadOnly))
-        return input.errorString();
-    const QByteArray original = input.readAll();
-    if (input.error() != QFileDevice::NoError)
-        return input.errorString();
-    if (original.size() != source.stamp.first || fileStamp(QFileInfo(source.path)) != source.stamp)
-        return changed;
-
-    if (!original.startsWith("\xff\xd8"))
-        return QStringLiteral("The original file is not a JPEG.");
-    const auto write = [&file](QByteArrayView bytes) {
-        return file.write(bytes.data(), bytes.size()) == bytes.size() ? QString() : file.errorString();
-    };
-    // Rewriting the primary JPEG would discard appended video or break MPF offsets.
-    if (!original.endsWith("\xff\xd9") || original.contains(QByteArrayView("MPF\0", 4)))
-        return write(original);
-
-    const auto handle = tj3Init(TJINIT_TRANSFORM);
-    if (!handle)
-        return QStringLiteral("Cannot initialize JPEG optimization.");
-    unsigned char *outputs[2]{};
-    const auto cleanup = qScopeGuard([&] {
-        for (auto *output : outputs)
-            tj3Free(output);
-        tj3Destroy(handle);
-    });
-    if (tj3Set(handle, TJPARAM_MAXMEMORY, QImageReader::allocationLimit()) < 0)
-        return QString::fromUtf8(tj3GetErrorStr(handle));
-
-    // Both transforms share the original coefficients and copy all markers by default.
-    tjtransform transforms[2]{};
-    transforms[0].options = TJXOPT_OPTIMIZE;
-    transforms[1].options = TJXOPT_PROGRESSIVE;
-    size_t sizes[2]{};
-    const auto *bytes = reinterpret_cast<const unsigned char *>(original.constData());
-    if (tj3Transform(handle, bytes, original.size(), 2, outputs, sizes, transforms) < 0) {
-        // A recoverable warning can indicate missing data. Keep the original intact.
-        if (tj3GetErrorCode(handle) == TJERR_WARNING)
-            return write(original);
-        return QString::fromUtf8(tj3GetErrorStr(handle));
-    }
-    QByteArrayView best(original);
-    for (int i = 0; i < 2; ++i) {
-        if (sizes[i] && sizes[i] < size_t(best.size()))
-            best = QByteArrayView(outputs[i], qsizetype(sizes[i]));
-    }
-    return write(best);
-}
-
 } // namespace
 
-QString saveImage(const SaveSource &source, const SaveOptions &options)
+QImage SaveSource::rotatedImage() const
+{
+    return quarterTurns ? image.transformed(QTransform().rotate(90.0 * quarterTurns)) : image;
+}
+
+QString saveImage(const SaveSource &source, const SaveOptions &options, bool *usedExifOrientation)
 {
     if (source.image.isNull())
         return QStringLiteral("No image to save.");
@@ -183,17 +129,29 @@ QString saveImage(const SaveSource &source, const SaveOptions &options)
     QSaveFile file(options.path);
     if (!file.open(QIODevice::WriteOnly))
         return file.errorString();
-    if (format == "jpeg") {
-        const QString error = options.optimizeJpeg
-            ? optimizeJpeg(file, source) : JpegliWriter{file}.encode(source.image, options.quality);
-        if (!error.isEmpty())
-            return error;
+    bool exif = false;
+    QString error;
+    if (format == "jpeg" && options.optimizeJpeg) {
+        error = writeLosslessJpeg(file, source, exif);
     } else {
-        QImageWriter writer(&file, format);
-        if (!writer.write(source.image))
-            return writer.errorString();
+        const QImage image = source.rotatedImage();
+        if (image.isNull())
+            return QStringLiteral("Cannot rotate the image for export.");
+        if (format == "jpeg") {
+            error = JpegliWriter{file}.encode(image, options.quality);
+        } else {
+            QImageWriter writer(&file, format);
+            if (!writer.write(image))
+                return writer.errorString();
+        }
     }
+    if (!error.isEmpty())
+        return error;
     if (fileStamp(QFileInfo(options.path)) != options.destinationStamp)
         return QStringLiteral("The destination changed while saving. Choose the file again.");
-    return file.commit() ? QString() : file.errorString();
+    if (!file.commit())
+        return file.errorString();
+    if (usedExifOrientation)
+        *usedExifOrientation = exif;
+    return {};
 }

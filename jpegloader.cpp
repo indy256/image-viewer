@@ -6,11 +6,11 @@
 #include <QColorSpace>
 #include <QFile>
 #include <QImageReader>
-#include <QTransform>
 #include <turbojpeg.h>
 
 #include <climits>
 #include <memory>
+#include <utility>
 
 QImage loadJpeg(const QString &path, QString &error)
 {
@@ -46,17 +46,16 @@ QImage loadJpeg(const QString &path, QString &error)
     };
     if (decodeFailed(tj3DecompressHeader(handle, bytes, size_t(data.size()))))
         return {};
-    QBuffer buffer(&data);
-    buffer.open(QIODevice::ReadOnly);
-    QImageReader metadata(&buffer, "jpeg");
-    metadata.setAutoTransform(true);
     const int colorspace = tj3Get(handle, TJPARAM_COLORSPACE);
     // Qt retains its handling of CMYK profiles and higher-precision samples.
     if (tj3Get(handle, TJPARAM_PRECISION) != 8
         || colorspace == TJCS_CMYK || colorspace == TJCS_YCCK) {
-        QImage image = metadata.read();
-        error = metadata.errorString();
-        return image;
+        QBuffer buffer(&data);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer, "jpeg");
+        QImage image = reader.read();
+        error = image.isNull() ? reader.errorString() : QString();
+        return orientJpeg(std::move(image), data);
     }
     const int width = tj3Get(handle, TJPARAM_JPEGWIDTH);
     const int height = tj3Get(handle, TJPARAM_JPEGHEIGHT);
@@ -81,11 +80,6 @@ QImage loadJpeg(const QString &path, QString &error)
             QByteArray(reinterpret_cast<const char *>(profile), qsizetype(profileSize))));
     }
     tj3Free(profile);
-    const auto orientation = metadata.transformation();
-    image = image.mirrored(orientation.testFlag(QImageIOHandler::TransformationMirror),
-                           orientation.testFlag(QImageIOHandler::TransformationFlip));
-    if (orientation.testFlag(QImageIOHandler::TransformationRotate90))
-        image = image.transformed(QTransform().rotate(90));
     error.clear();
-    return image;
+    return orientJpeg(std::move(image), data);
 }

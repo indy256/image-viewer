@@ -278,7 +278,7 @@ qt_add_plugin(iv_heic STATIC CLASS_NAME HeicPlugin heicplugin.cpp)
 target_include_directories(iv_heic PRIVATE ${libheif_SOURCE_DIR}/libheif/api ${libheif_BINARY_DIR})
 target_link_libraries(iv_heic PRIVATE Qt6::Gui heif)
 
-add_library(iv_imageio STATIC imageio.h jpegloader.cpp imagesaver.cpp)
+add_library(iv_imageio STATIC imageio.h jpegloader.cpp jpegtransform.cpp imagesaver.cpp)
 target_include_directories(iv_imageio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(iv_imageio PUBLIC Qt6::Gui PRIVATE iv_jpegli)
 

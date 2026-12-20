@@ -87,7 +87,9 @@ public:
         setMouseTracking(true);
         copyAction_->setShortcuts(QKeySequence::Copy);
         saveAction_->setShortcuts(QKeySequence::SaveAs);
-        for (auto *action : {copyAction_, saveAction_}) {
+        rotateRightAction_->setShortcut(QKeySequence(Qt::Key_R));
+        rotateLeftAction_->setShortcut(QKeySequence(Qt::ShiftModifier | Qt::Key_R));
+        for (auto *action : {copyAction_, saveAction_, rotateRightAction_, rotateLeftAction_}) {
             action->setAutoRepeat(false);
             action->setShortcutVisibleInContextMenu(true);
         }
@@ -112,7 +114,12 @@ public:
                 [this] { refreshTimer_.start(); });
         connect(&refreshTimer_, &QTimer::timeout, this, [this] { refreshDirectory(); });
         if (arguments.size() != 2) {
-            message_ = tr("Usage: iv <file.png|file.jpg|file.jp2|file.webp|file.heic|file.heif|file.avif>\n\nLeft / Right: previous / next image\nCtrl + mouse wheel: zoom at the pointer\nRight-button drag: move the image\nUp / Down: increase / decrease temporary gamma\nF / Enter: toggle full screen\ns: toggle temporary mild sharpening\nS (Shift+S): toggle temporary strong sharpening\n%1: copy image\n%2: save as JPEG or PNG\nEsc: exit")
+            message_ = tr("Usage: iv <file.png|file.jpg|file.jp2|file.webp|file.heic|file.heif|file.avif>\n\n"
+                          "Left / Right: previous / next image\nCtrl + mouse wheel: zoom at the pointer\n"
+                          "Right-button drag: move the image\nR / Shift+R: rotate clockwise / counterclockwise\n"
+                          "Up / Down: increase / decrease temporary gamma\nF / Enter: toggle full screen\n"
+                          "s: toggle temporary mild sharpening\nS (Shift+S): toggle temporary strong sharpening\n"
+                          "%1: copy image\n%2: save as JPEG or PNG\nEsc: exit")
                            .arg(copyAction_->shortcut().toString(QKeySequence::NativeText),
                                 saveAction_->shortcut().toString(QKeySequence::NativeText));
             return;
@@ -224,6 +231,8 @@ private:
         menu.addAction(copyAction_);
         menu.addAction(saveAction_);
         menu.addSeparator();
+        menu.addAction(rotateRightAction_);
+        menu.addAction(rotateLeftAction_);
         menu.addAction(tr("Reset zoom"), this, [this] {
             view_ = {};
             updateImageView();
@@ -443,10 +452,9 @@ protected:
             return;
         }
 
-        const QSizeF fitted = QSizeF(image_.size()).scaled(QSizeF(size()), Qt::KeepAspectRatio);
+        const QSizeF fitted = QSizeF(displaySize()).scaled(QSizeF(size()), Qt::KeepAspectRatio);
         QRectF target(QPointF(), fitted * view_.zoom);
         target.moveCenter(imageCenter());
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
         if (sharpening_ != Sharpening::Off || gammaTenths_ != 10) {
             // Process only visible pixels, so zoom cannot allocate oversized buffers.
             const QRectF visible = target.intersected(QRectF(rect()));
@@ -458,11 +466,10 @@ protected:
                 adjustedImage_.fill(Qt::transparent);
                 {
                     QPainter adjustedPainter(&adjustedImage_);
-                    adjustedPainter.setRenderHint(QPainter::SmoothPixmapTransform);
                     adjustedPainter.scale(pixels.width() / visible.width(),
                                           pixels.height() / visible.height());
                     adjustedPainter.translate(-visible.topLeft());
-                    adjustedPainter.drawImage(target, image_);
+                    drawImage(adjustedPainter, target);
                 }
                 if (sharpening_ != Sharpening::Off)
                     adjustedImage_ = sharpen(adjustedImage_, sharpening_);
@@ -470,11 +477,12 @@ protected:
                     adjustGamma(adjustedImage_, gammaTenths_);
             }
             if (!adjustedImage_.isNull()) {
+                painter.setRenderHint(QPainter::SmoothPixmapTransform);
                 painter.drawImage(visible, adjustedImage_);
                 return;
             }
         }
-        painter.drawImage(target, image_);
+        drawImage(painter, target);
     }
 
 private:
@@ -489,6 +497,39 @@ private:
         double zoom = 1.0;
         QPointF offset;
     };
+
+    QSize displaySize() const
+    {
+        return quarterTurns_ % 2 ? image_.size().transposed() : image_.size();
+    }
+
+    void drawImage(QPainter &painter, const QRectF &target) const
+    {
+        // Bilinear filtering can change pixel values even on a 1:1 quarter-turn.
+        const QSizeF pixels = painter.deviceTransform().mapRect(target).size();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, pixels != QSizeF(displaySize()));
+        // Rotate at paint time so the full-resolution cache stays untouched.
+        if (!quarterTurns_) {
+            painter.drawImage(target, image_);
+            return;
+        }
+        painter.save();
+        painter.translate(target.center());
+        painter.rotate(90 * quarterTurns_);
+        QRectF local(QPointF(), quarterTurns_ % 2 ? target.size().transposed() : target.size());
+        local.moveCenter(QPointF());
+        painter.drawImage(local, image_);
+        painter.restore();
+    }
+
+    void rotate(int direction)
+    {
+        quarterTurns_ = (quarterTurns_ + direction + 4) % 4;
+        view_ = {};
+        imageDrag_.reset();
+        updateTitle(QFileInfo(files_.at(index_)));
+        updateImageView();
+    }
 
     void dragImageTo(const QPointF &position)
     {
@@ -527,29 +568,41 @@ private:
 
     void updateImageActions()
     {
-        copyAction_->setEnabled(!image_.isNull());
+        for (auto *action : {copyAction_, rotateRightAction_, rotateLeftAction_})
+            action->setEnabled(!image_.isNull());
         saveAction_->setEnabled(!image_.isNull() && !saving_);
+    }
+
+    SaveSource currentSource() const
+    {
+        const QString &path = files_.at(index_);
+        return {image_, path, stamps_.value(path), quarterTurns_};
     }
 
     void copyImage()
     {
-        QApplication::clipboard()->setImage(image_);
+        const QImage image = currentSource().rotatedImage();
+        if (image.isNull()) {
+            showNotice(tr("Could not rotate image"));
+            return;
+        }
+        QApplication::clipboard()->setImage(image);
         showNotice(tr("Image copied"));
     }
 
     void saveAs()
     {
         // Folder changes and file-open events can arrive during a modal dialog.
-        const QString path = files_.at(index_);
-        const SaveSource source{image_, path, stamps_.value(path)};
+        const SaveSource source = currentSource();
         const auto options = chooseSaveOptions(this, source);
         if (!options)
             return;
         saving_ = true;
         updateImageActions();
         workers_.start([this, source, options = *options] {
-            const QString error = saveImage(source, options);
-            QMetaObject::invokeMethod(this, [this, error, destination = options.path] {
+            bool usedExif = false;
+            const QString error = saveImage(source, options, &usedExif);
+            QMetaObject::invokeMethod(this, [this, error, usedExif, destination = options.path] {
                 saving_ = false;
                 updateImageActions();
                 if (!error.isEmpty()) {
@@ -557,7 +610,7 @@ private:
                                          .arg(QDir::toNativeSeparators(destination), error));
                     return;
                 }
-                showNotice(tr("Image saved"));
+                showNotice(usedExif ? tr("Saved with EXIF orientation") : tr("Image saved"));
             }, Qt::QueuedConnection);
         }, 1);
     }
@@ -818,7 +871,7 @@ private:
         const QSize initialBounds(qRound(area.width() * 0.85),
                                   qRound(area.height() * 0.85));
         const QSize available = (initialBounds - decoration).expandedTo(QSize(1, 1));
-        QSize desired = image_.size();
+        QSize desired = displaySize();
         if (desired.width() > available.width() || desired.height() > available.height())
             desired.scale(available, Qt::KeepAspectRatio);
         resize(desired.expandedTo(QSize(1, 1)));
@@ -860,6 +913,7 @@ private:
         if (image_.cacheKey() == image.cacheKey())
             return;
         image_ = image;
+        quarterTurns_ = 0;
         view_ = {};
         imageDrag_.reset();
         sharpening_ = Sharpening::Off;
@@ -881,14 +935,20 @@ private:
                            .arg(file.fileName(), it->error);
         else
             message_.clear();
+        updateTitle(file);
+        fitWindowToImage();
+        update();
+    }
+
+    void updateTitle(const QFileInfo &file)
+    {
+        const QSize pixels = displaySize();
         const QString resolution = image_.isNull() ? QString()
-            : tr(" - %1 \u00d7 %2").arg(image_.width()).arg(image_.height());
+            : tr(" - %1 \u00d7 %2").arg(pixels.width()).arg(pixels.height());
         setWindowTitle(tr("%1 (%2/%3)%4 - Image Viewer %5")
                            .arg(file.absoluteDir().dirName() + QLatin1Char('/') + file.fileName())
                            .arg(index_ + 1).arg(files_.size()).arg(resolution)
                            .arg(QCoreApplication::applicationVersion()));
-        fitWindowToImage();
-        update();
     }
 
     void preload()
@@ -939,6 +999,8 @@ private:
     FullscreenCloseButton closeButton_{this};
     QAction *copyAction_ = addAction(tr("Copy image"), this, &ImageViewer::copyImage);
     QAction *saveAction_ = addAction(tr("Save As..."), this, &ImageViewer::saveAs);
+    QAction *rotateRightAction_ = addAction(tr("Rotate clockwise"), this, [this] { rotate(1); });
+    QAction *rotateLeftAction_ = addAction(tr("Rotate counterclockwise"), this, [this] { rotate(-1); });
     QLabel notice_{this};
     QTimer noticeTimer_;
     bool saving_ = false;
@@ -946,6 +1008,7 @@ private:
     std::optional<ImageDrag> imageDrag_;
     qint64 wheelRemainder_ = 0;
     ImageView view_;
+    int quarterTurns_ = 0;
     Qt::WindowStates windowedState_ = Qt::WindowNoState;
     QRect windowedGeometry_;
     bool fitPending_ = true;

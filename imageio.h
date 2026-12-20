@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QImage>
+#include <QIODevice>
 
 using FileStamp = QPair<qint64, QDateTime>;
 
@@ -31,8 +32,10 @@ struct SaveSource {
     QImage image;
     QString path;
     FileStamp stamp;
+    int quarterTurns = 0; // Clockwise, after the source's EXIF orientation.
 
     bool isJpeg() const { return imageFormat(QFileInfo(path)) == "jpeg"; }
+    QImage rotatedImage() const;
 };
 
 struct SaveOptions {
@@ -49,5 +52,9 @@ struct SaveOptions {
     }
 };
 
+QImage orientJpeg(QImage image, QByteArrayView jpeg);
+QString writeLosslessJpeg(QIODevice &file, const SaveSource &source, bool &usedExifOrientation);
+
 // Returns an empty string after a successful commit, otherwise an error.
-QString saveImage(const SaveSource &source, const SaveOptions &options);
+QString saveImage(const SaveSource &source, const SaveOptions &options,
+                  bool *usedExifOrientation = nullptr);

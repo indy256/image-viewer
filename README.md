@@ -18,18 +18,31 @@ Hold Ctrl and scroll up / down to zoom in / out while keeping the image point un
 the pointer fixed (10%–800% of the fitted size). Drag with the right mouse button
 to move the image within the viewer. Loading another image or choosing
 **Reset zoom** from the right-click menu restores the centered, fitted view.
+
+Press **R** to rotate 90° clockwise or **Shift+R** to rotate counterclockwise.
+Each turn recenters the photo and resets zoom. Rotation lasts until you switch
+images. **Copy** and **Save As…** include the rotation. Turning a photo leaves
+the original file untouched.
+
 Press Ctrl+C (Command+C on macOS) to copy the full-resolution image to the clipboard.
 A brief "Image copied" message confirms copying from either the shortcut or menu.
-The copied image includes its decoded orientation and excludes temporary display effects.
+The copied image excludes temporary display effects.
 
 Use **Save As…** from the right-click menu or press **Ctrl+Shift+S**
 (**Command+Shift+S** on macOS) to save a full-resolution copy as JPEG or PNG.
 PNG preserves transparency. JPEG fills transparent areas with white.
 Zoom, panning, sharpening and gamma do not affect saved images.
 
-When saving a JPEG as another JPEG, **Optimize without quality loss** is
-selected by default. It preserves the original pixels and EXIF orientation,
-and copies the original file if optimization cannot reduce its size.
+When saving a JPEG as another JPEG, the default depends on whether you turned it.
+
+- **Rotate without quality loss** rotates the compressed image without cropping
+  or re-encoding. If a complete turn isn't possible, the viewer first tries
+  to reduce the JPEG's size losslessly, then stores the turn in EXIF and
+  shows “Saved with EXIF orientation”. Some apps ignore this setting. For
+  those apps, save as PNG or re-encode the JPEG.
+- **Optimize without quality loss** keeps the original pixels and EXIF
+  orientation and copies the original file if it can't be made smaller.
+
 Choose **Re-encode with Jpegli** to set a quality from 1 to 100 (default 90).
 Re-encoding is lossy, even at 100. Settings above 90 keep full color resolution
 for fine detail such as colored text. When converting another format to JPEG,
@@ -46,7 +59,7 @@ with the left mouse button to move the window, and press Esc to exit.
 In fullscreen, move the pointer to the top-right corner to reveal a close button;
 click the cross to exit. It hides when the pointer leaves.
 Right-click to open a menu with fullscreen, previous/next image, copy image, Save As,
-sharpening, gamma adjustment/reset, file type registration, and exit commands.
+rotation, reset zoom, sharpening, gamma adjustment/reset, file type registration, and exit commands.
 Choose **Register file types** to add this installation to Open With for all supported
 formats. On Windows it also registers Image Viewer in Default Apps for the current
 user, without administrator access. On macOS, run the installed `iv.app`; on Linux,
