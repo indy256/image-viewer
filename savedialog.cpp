@@ -29,6 +29,10 @@ bool chooseJpegSettings(QWidget *parent, const SaveSource &source, SaveOptions &
     auto *controls = new QWidget;
     QRadioButton *optimize = nullptr;
     if (source.isJpeg()) {
+        auto *notice = new QLabel(tr("Only the main image is saved. Extra images, thumbnails "
+                                     "and attached videos are omitted."));
+        notice->setWordWrap(true);
+        layout->addWidget(notice);
         optimize = new QRadioButton(source.quarterTurns ? tr("Rotate &without quality loss")
                                                        : tr("&Optimize without quality loss"));
         QObject::connect(optimize, &QRadioButton::toggled, controls, &QWidget::setDisabled);
@@ -37,8 +41,7 @@ bool chooseJpegSettings(QWidget *parent, const SaveSource &source, SaveOptions &
         auto *hint = new QLabel(source.quarterTurns
             ? tr("If rotation would crop the photo, the viewer optimizes the JPEG when possible "
                  "and uses EXIF orientation. Some apps ignore this setting.")
-            : tr("Keeps the original pixels and metadata. Saves a copy "
-                 "if the file cannot be made smaller."));
+            : tr("Keeps the original pixels, EXIF orientation and color profile."));
         hint->setWordWrap(true);
         hint->setIndent(20);
         layout->addWidget(hint);

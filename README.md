@@ -33,6 +33,11 @@ Use **Save As…** from the right-click menu or press **Ctrl+Shift+S**
 PNG preserves transparency. JPEG fills transparent areas with white.
 Zoom, panning, sharpening and gamma do not affect saved images.
 
+**Save As…** keeps only the main image. For example, saving a document scan
+leaves out the original camera photo embedded by the scanner. Extra JPEG
+frames, thumbnails and attached video are omitted. Save to a different
+filename to keep those extras in the source file.
+
 When saving a JPEG as another JPEG, the default depends on whether you turned it.
 
 - **Rotate without quality loss** rotates the compressed image without cropping
@@ -40,8 +45,9 @@ When saving a JPEG as another JPEG, the default depends on whether you turned it
   to reduce the JPEG's size losslessly, then stores the turn in EXIF and
   shows “Saved with EXIF orientation”. Some apps ignore this setting. For
   those apps, save as PNG or re-encode the JPEG.
-- **Optimize without quality loss** keeps the original pixels and EXIF
-  orientation and copies the original file if it can't be made smaller.
+- **Optimize without quality loss** keeps the original pixels, EXIF orientation
+  and color profile. It keeps the main image's existing compression if
+  optimization can't make it smaller.
 
 Choose **Re-encode with Jpegli** to set a quality from 1 to 100 (default 90).
 Re-encoding is lossy, even at 100. Settings above 90 keep full color resolution

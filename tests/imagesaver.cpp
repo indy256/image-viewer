@@ -11,6 +11,7 @@
 #include <QImageReader>
 #include <QTemporaryDir>
 #include <QTransform>
+#include <QtEndian>
 #include <turbojpeg.h>
 
 #include <cstdio>
@@ -20,6 +21,21 @@ static QByteArray readFile(const QString &path)
 {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+static QByteArray segment(int marker, const QByteArray &payload)
+{
+    QByteArray data(4, '\0');
+    data[0] = char(0xff);
+    data[1] = char(marker);
+    qToBigEndian<quint16>(quint16(payload.size() + 2), data.data() + 2);
+    return data + payload;
+}
+
+static QByteArray withMarker(QByteArray jpeg, const QByteArray &marker)
+{
+    jpeg.insert(2, marker); // After the start-of-image marker.
+    return jpeg;
 }
 
 static SaveSource openJpeg(const QString &path)
@@ -127,23 +143,24 @@ int main(int argc, char **argv)
           "full chroma resolution at high quality");
 
     // Make an unoptimized JPEG with EXIF orientation 6 (90 degrees clockwise).
-    QByteArray original;
-    QBuffer buffer(&original);
+    QByteArray untagged;
+    QBuffer buffer(&untagged);
     detail.setColorSpace(QColorSpace::DisplayP3);
     if (!buffer.open(QIODevice::WriteOnly) || !detail.save(&buffer, "JPEG", 95))
         return 1;
     buffer.close();
     const QByteArray exif = QByteArray::fromHex(
         "ffe1002245786966000049492a0008000000010012010300010000000600000000000000");
-    original.insert(2, exif);
+    const auto original = withMarker(untagged, exif);
     const QString input = directory.filePath("photo.jpg");
     writeFixture(input, original);
     const auto rotated = openJpeg(input);
     check(rotated.image.size() == detail.size().transposed(), "oriented source");
     // An unrelated APP1 (such as XMP) can precede the EXIF segment.
-    const auto otherApp1 = QByteArray::fromHex("ffe10005584d50");
-    const QString mixed = directory.filePath("mixed.jpg");
-    writeFixture(mixed, QByteArray(original).insert(2, otherApp1));
+    const auto xmp = QByteArrayLiteral("http://ns.adobe.com/xap/1.0/\0");
+    const auto caption = segment(0xe1, xmp + "<dc:title>Photo</dc:title>");
+    const auto mixed = directory.filePath("mixed.jpg");
+    writeFixture(mixed, withMarker(original, caption));
     check(openJpeg(mixed).image == rotated.image, "locate EXIF after another APP1");
     const QString optimized = directory.filePath("optimized.jpg");
     save(rotated, {optimized, 90, true});
@@ -172,16 +189,16 @@ int main(int argc, char **argv)
     const QString photo = directory.filePath("turn.jpg");
     const QString output = directory.filePath("turned.jpg");
     bool usedExif = false;
-    const auto turn = [&](const QByteArray &data, int turns) {
+    const auto saveJpeg = [&](const QByteArray &data, int turns = 0) {
         writeFixture(photo, data);
         auto src = openJpeg(photo);
         src.quarterTurns = turns;
         save(src, {output, 90, true}, &usedExif);
         const auto result = openJpeg(output);
-        const auto expected = src.image.transformed(QTransform().rotate(90 * turns));
-        check(usedExif ? result.image == expected : samePhoto(result.image, expected),
-              "saved JPEG matches displayed rotation");
-        check(result.image.colorSpace() == src.image.colorSpace(), "rotation retains ICC profile");
+        const auto expected = src.rotatedImage();
+        check((!turns || usedExif) ? result.image == expected : samePhoto(result.image, expected),
+              "saved JPEG matches the displayed image");
+        check(result.image.colorSpace() == src.image.colorSpace(), "saved JPEG retains ICC profile");
         return readFile(output);
     };
     // EXIF rotation should produce the same bytes as ordinary optimization
@@ -191,10 +208,42 @@ int main(int argc, char **argv)
     if (markerOffset < 0)
         return 1;
     expected[markerOffset + 28] = 3;
-    check(turn(original, 1) == expected && usedExif, "optimize before EXIF rotation");
-    check(turn(bytes, 1) == expected && usedExif, "keep optimized scan data on a tie");
+    check(saveJpeg(original, 1) == expected && usedExif, "optimize before EXIF rotation");
+    check(saveJpeg(bytes, 1) == expected && usedExif, "keep optimized scan data on a tie");
+
+    // Camera document scans and multi-picture JPEGs can carry more images
+    // after the primary scan. Discard both the images and their references.
+    const auto second = readFile(low);
+    const auto document = segment(0xe1, xmp + "<rdf:Description MiCamera:XMPMeta=\"&lt;docPhoto "
+        "rawLength=&quot;" + QByteArray::number(second.size()) + "&quot;/&gt;\"/>");
+    const auto mpf = segment(0xe2, QByteArrayLiteral("MPF\0"));
+    const auto scan = withMarker(original, document) + second;
+    check(saveJpeg(scan) == bytes && !usedExif, "optimize just the document scan");
+    check(readFile(photo) == scan, "extracting the main image leaves the source intact");
+    check(saveJpeg(scan, 1) == expected && usedExif, "omit embedded original on EXIF rotation");
     expected[markerOffset + 28] = 1;
-    check(turn(original, -1) == expected && usedExif, "optimize when the turn cancels EXIF");
+    check(saveJpeg(original, -1) == expected && usedExif, "optimize when the turn cancels EXIF");
+    check(saveJpeg(withMarker(bytes, mpf) + second + original) == bytes,
+          "drop MPF and extra frames even when optimization cannot save space");
+    const auto motion = segment(0xe1, xmp + "<rdf:Description GCamera:MotionPhoto=\"1\"/>");
+    check(saveJpeg(withMarker(original, motion) + "video") == bytes,
+          "omit appended video and its XMP reference");
+    check(saveJpeg(withMarker(scan, caption)).contains(caption), "retain unrelated XMP");
+
+    // Attach a real JPEG thumbnail to the EXIF directory, with or without
+    // following metadata whose TIFF-relative offsets must stay valid.
+    auto directories = exif.mid(4);
+    directories[directories.size() - 4] = 26;
+    directories += QByteArray::fromHex("020001020400010000003800000002020400010000000000000000000000");
+    qToLittleEndian<quint32>(quint32(second.size()), directories.data() + directories.size() - 8);
+    for (const auto &suffix : {QByteArray(), QByteArray("other metadata")}) {
+        const auto preview = segment(0xe1, directories + second + suffix);
+        const auto withPreview = withMarker(untagged, preview);
+        const auto saved = saveJpeg(withPreview + second);
+        check(!saved.contains(second) && saved.contains(exif.mid(4)) && saved.contains(suffix),
+              "drop EXIF preview, retain primary fields");
+        check(!saveJpeg(withPreview, 1).contains(second) && usedExif, "omit preview on EXIF fallback");
+    }
 
     // Treat an unset orientation (0) like normal (1). Transpose works even
     // with incomplete blocks. A turn that cancels orientation needs no transform.
@@ -204,7 +253,7 @@ int main(int argc, char **argv)
         for (int i = 0; i <= 8; ++i) {
             auto marker = exif;
             marker[28] = char(i);
-            const auto saved = turn(QByteArray(raw).insert(2, marker), 1);
+            const auto saved = saveJpeg(withMarker(raw, marker), 1);
             const bool fallback = i == 8 || (size.width() == 63 && i != 4);
             check(usedExif == fallback, "lossless transform or EXIF as appropriate");
             if (fallback) {
@@ -218,27 +267,31 @@ int main(int argc, char **argv)
             }
         }
         if (size.width() == 64) {
-            auto data = raw;
-            for (int i = 0; i < 4; ++i) {
-                data = turn(data, 1);
+            auto data = saveJpeg(raw, 1);
+            check(saveJpeg(withMarker(raw, mpf) + second, 1) == data && !usedExif,
+                  "rotate just the primary MPF image physically");
+            for (int i = 1; i < 4; ++i) {
+                data = saveJpeg(data, 1);
                 check(!usedExif, "four physical rotations");
             }
             writeFixture(photo, raw);
             check(openJpeg(output).image == openJpeg(photo).image, "four turns restore exact pixels");
         } else {
-            const auto smaller = turn(raw, 0);
-            const auto tagged = turn(raw, -1);
+            const auto smaller = saveJpeg(raw);
+            const auto tagged = saveJpeg(raw, -1);
             check(usedExif && QByteArray(tagged).remove(2, 36) == smaller,
                   "add EXIF to the smallest lossless JPEG");
+            check(saveJpeg(withMarker(raw, mpf) + second, -1) == tagged && usedExif,
+                  "add EXIF after removing the MPF index");
             auto upright = tagged;
             upright[2 + 29] = 1;
-            check(turn(tagged, 1) == upright && usedExif, "update big-endian EXIF in place");
+            check(saveJpeg(tagged, 1) == upright && usedExif, "update big-endian EXIF in place");
             auto unset = tagged;
             unset[2 + 29] = 0;
-            check(turn(unset, -1) == tagged && usedExif, "replace zero big-endian orientation");
+            check(saveJpeg(unset, -1) == tagged && usedExif, "replace zero big-endian orientation");
             const auto description = QByteArray::fromHex(
                 "ffe100274578696600004d4d002a000000080001010e0002000000050000001a000000007465737400");
-            const auto extended = turn(QByteArray(raw).insert(2, description), 2);
+            const auto extended = saveJpeg(withMarker(raw, description), 2);
             check(usedExif && extended.contains(description.mid(18)) && extended.endsWith(smaller.mid(2)),
                   "preserve existing EXIF data when adding an orientation");
         }
@@ -249,43 +302,43 @@ int main(int argc, char **argv)
     for (const QSize size : {QSize(63, 48), QSize(64, 45)}) {
         save({detail.copy(QRect(QPoint(), size)), png, {}}, {photo, 90});
         const auto raw = readFile(photo);
-        turn(raw, 1);
+        saveJpeg(raw, 1);
         check(usedExif == (size.height() == 45), "clockwise partial blocks");
-        turn(raw, 3);
+        saveJpeg(raw, 3);
         check(usedExif == (size.width() == 63), "counterclockwise partial blocks");
-        turn(raw, 2);
+        saveJpeg(raw, 2);
         check(usedExif, "half turn requires both dimensions aligned");
     }
 
     auto tagged = original;
     tagged[2 + 28] = 3;
-    check(turn(original + "video", 1) == tagged + "video" && usedExif, "preserve appended data");
-    check(turn(original + original, 1) == tagged + original && usedExif,
-          "preserve a second JPEG after the first end marker");
-    const auto mpf = QByteArray::fromHex("ffe200064d504600");
     const auto jfifThumbnail = QByteArray::fromHex("ffe000164a46494600010100000100010201010203040506");
+    const auto jfxx = segment(0xe0, QByteArrayLiteral("JFXX\0\x10") + second);
+    const auto previews = saveJpeg(withMarker(original, jfifThumbnail + jfxx) + second);
+    check(!previews.contains(jfifThumbnail) && !previews.contains(second), "remove JFIF and JFXX thumbnails");
     const auto adobeExtra = QByteArray::fromHex("ffee001241646f62650064000000000174657374");
-    for (const auto &marker : {mpf, jfifThumbnail, adobeExtra}) {
-        const auto protectedJpeg = QByteArray(original).insert(2, marker);
-        check(turn(protectedJpeg, 1) == QByteArray(tagged).insert(2, marker) && usedExif,
-              "preserve MPF offsets, JFIF thumbnails and extended Adobe markers");
-        check(turn(protectedJpeg, 0) == protectedJpeg, "skip unsafe metadata rewrite");
+    // Private Adobe extensions and recoverable warnings both prevent optimization.
+    for (const auto &extra : {adobeExtra, QByteArray(64, 'x')}) {
+        const auto main = withMarker(original, extra);
+        check(saveJpeg(main + second) == main && !usedExif, "trim before skipping unsafe rewrite");
+        check(saveJpeg(main + second, 1) == withMarker(tagged, extra) && usedExif,
+              "change only the main image orientation when optimization is skipped");
     }
-    const auto warning = QByteArray(64, 'x');
-    check(turn(QByteArray(original).insert(2, warning), 1) == QByteArray(tagged).insert(2, warning)
-              && usedExif, "preserve original scan data on JPEG warnings");
-    const auto raw = QByteArray(original).remove(2, exif.size());
-    const auto comment = QByteArray::fromHex("fffe00064d504600");
+    const auto nested = segment(0xfe, QByteArray::fromHex("12ffd934"));
+    auto withNestedEnd = withMarker(bytes, adobeExtra);
+    withNestedEnd.insert(withNestedEnd.size() - 2, nested);
+    check(saveJpeg(withNestedEnd + second) == withNestedEnd, "skip end markers inside scan comments");
+    const auto comment = segment(0xfe, QByteArrayLiteral("MPF\0"));
     // A comment before EXIF lets the optimizer move the JFIF marker to the front.
-    const auto withComment = QByteArray(original).insert(2, comment);
-    const auto reordered = turn(withComment, 1);
+    const auto withComment = withMarker(original, comment);
+    const auto reordered = saveJpeg(withComment, 1);
     check(usedExif && reordered.size() < withComment.size() && reordered.contains(comment)
               && reordered.contains(tagged.mid(2, exif.size())), "locate EXIF after marker reordering");
     // The thumbnail has its own orientation. Adding the primary tag must
     // leave the linked directory and its offset intact.
     const auto thumbnail = QByteArray::fromHex(
         "ffe1002845786966000049492a000800000000000e000000010012010300010000000600000000000000");
-    writeFixture(photo, QByteArray(raw).insert(2, thumbnail));
+    writeFixture(photo, withMarker(untagged, thumbnail));
     auto inPlace = openJpeg(photo);
     check(inPlace.image.size() == detail.size(), "ignore thumbnail orientation");
     inPlace.quarterTurns = 1;
@@ -293,21 +346,23 @@ int main(int argc, char **argv)
     check(usedExif && readFile(photo).contains(thumbnail.mid(18))
               && openJpeg(photo).image == inPlace.rotatedImage(), "rotate in place with thumbnail");
 
-    const auto beforeFailure = readFile(output);
     const auto full = QByteArray::fromHex("ffe1ffff4578696600004d4d002a00000008")
                           .leftJustified(65537, '\0');
     auto outOfRange = exif;
     outOfRange[28] = 9;
-    for (const auto &header : {mpf, exif + exif, exif.left(10) + QByteArray(26, 'x'), full, outOfRange}) {
-        writeFixture(photo, QByteArray(raw).insert(2, header));
+    const auto invalidExif = withMarker(untagged, outOfRange);
+    check(saveJpeg(invalidExif + second) == invalidExif, "strip extra images even with invalid EXIF");
+    writeFixture(photo, original.chopped(2));
+    const auto incomplete = openJpeg(photo);
+    check(!incomplete.image.isNull() && !saveImage(incomplete, {output, 90, true}).isEmpty()
+              && readFile(output) == invalidExif, "reject missing JPEG end without replacing destination");
+    for (const auto &header : {exif + exif, exif.left(10) + QByteArray(26, 'x'), full, outOfRange}) {
+        writeFixture(photo, withMarker(untagged, header));
         auto unsafe = openJpeg(photo);
         unsafe.quarterTurns = 1;
         check(!unsafe.image.isNull() && !saveImage(unsafe, {output, 90, true}).isEmpty()
-                  && readFile(output) == beforeFailure, "reject unsafe orientation edits atomically");
+                  && readFile(output) == invalidExif, "reject unsafe orientation edits atomically");
     }
-
-    for (const auto &data : {original + "video", QByteArray(original).insert(2, warning)})
-        check(turn(data, 0) == data && !usedExif, "preserve appended data and warning JPEGs");
 
     check(!saveImage({}, {jpg}).isEmpty(), "no image");
     check(!saveImage(source, {directory.filePath("test.gif")}).isEmpty(), "unsupported format");

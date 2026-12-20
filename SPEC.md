@@ -87,6 +87,13 @@ either dialog leaves existing files untouched.
 
 - Save the image and rotation selected when the command was invoked, at full
   resolution. Exclude pan, zoom, temporary gamma and sharpening.
+- Save only the main image. For lossless JPEG saves, remove appended data
+  (including original photos, additional frames and video), MPF indexes,
+  associated camera XMP and JPEG previews before optimizing, rotating or
+  copying. Remove JFIF thumbnails while retaining the density information.
+  Respect marker lengths across scans so embedded end markers do not truncate
+  the image. If the main image has no identifiable end, leave the destination
+  untouched. Explain the omission of extra images and video in the JPEG dialog.
 - PNG preserves transparency. New JPEGs use Jpegli with a user-selectable
   quality of 1–100, initially 90. Use 4:2:0 chroma subsampling up to quality
   90 and full 4:4:4 chroma above it. Composite transparency onto white. Apply
@@ -108,9 +115,9 @@ either dialog leaves existing files untouched.
 - For unrotated JPEG-to-JPEG saves, default to **Optimize without quality loss**. Use
   libjpeg-turbo to generate sequential and progressive JPEGs from the original
   coefficients, retaining the EXIF orientation and ICC profile. Keep the
-  smallest of the original and both optimized files, preferring the original
-  on ties. Skip optimization for appended data, MPF frames, JFIF thumbnails,
-  extended Adobe markers and recoverable JPEG warnings.
+  smallest of the isolated main image and both optimized files, preferring the
+  original compression on ties. Skip optimization for private JFIF or Adobe
+  marker extensions and recoverable JPEG warnings.
 - For either lossless option, report an error if the source file's recorded
   size or modification time has changed. **Re-encode with Jpegli** enables
   the quality controls and applies rotation to the decoded pixels.
